@@ -22,9 +22,18 @@ const fetch = async (url, o) => {
   return { ok: true, status: 200, json: async () => j };
 };
 const stub = new Proxy(function () {}, { get: (t, p) => (p === "then" ? undefined : stub), apply: () => stub });
+// a Premiere whose timeline selection and Project panel can be set
+const premiere = { timeline: [], bin: [] }, comps = [];
+const project = { lockedAccess: (f) => f(), executeTransaction: (f) => { f({ addAction: (a) => a() }); return true; },
+  getActiveSequence: async () => ({ getSelection: async () => ({ getTrackItems: async () => premiere.timeline }) }) };
+const ppro = { Project: { getActiveProject: async () => project }, ClipProjectItem: { cast: (x) => x }, ProjectUtils: { getSelection: async () => ({ getItems: async () => premiere.bin }) },
+  VideoFilterFactory: { getMatchNames: async () => ["AE.catheadai colourMatik"], createComponent: async () => { await wait(300); return { v: {} }; } } };
+const chain = { getComponentCount: () => comps.length, createAppendComponentAction: (c) => () => comps.push(c),
+  getComponentAtIndex: (i) => ({ getMatchName: async () => "AE.catheadai colourMatik", getParamCount: () => 2,
+    getParam: (k) => { const n = ["Match Slot", "Intensity"][k]; return { displayName: n, createKeyframe: (v) => v, createSetValueAction: (v) => () => { comps[i].v[n] = v; } }; } }) };
 const ctx = vm.createContext({ console, fetch, AbortController, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, window: {}, navigator: {}, Image: function () {},
   document: { getElementById: el, querySelectorAll: () => [], querySelector: el, createElement: el, body: el("body"), addEventListener() {} },
-  require: (m) => (m === "uxp" ? { shell: { openExternal: async () => {} } } : stub) });
+  require: (m) => (m === "premierepro" ? ppro : m === "uxp" ? { shell: { openExternal: async () => {} } } : stub) });
 vm.runInContext(fs.readFileSync(ROOT + "/colourmatik-uxp/main.js", "utf8"), ctx, { filename: "uxp/main.js" });
 const run = (code) => vm.runInContext(code, ctx);
 let fails = 0;
@@ -32,6 +41,15 @@ const check = (name, ok, detail) => { console.log(`  [${ok ? "PASS" : "FAIL"}] $
 
 (async () => {
   await wait(50);
+  const file = (p) => ({ getMediaFilePath: async () => p });
+  premiere.bin = [file("/other.mov")]; premiere.timeline = [{ getComponentChain: async () => chain, getProjectItem: async () => file("") }];
+  await run("captureRef()");
+  check("a nested sequence is refused, never swapped for a clip highlighted in the Project panel", run("state.ref") === null && /no media file/.test(el("status-msg").textContent), run("state.ref && state.ref.path") + " " + el("status-msg").textContent);
+  premiere.timeline = []; await run("captureRef()");
+  check("with nothing selected on the timeline the Project panel's clip is taken", run("state.ref && state.ref.path") === "/other.mov");
+  ctx.item = premiere.item = { getComponentChain: async () => chain };
+  await Promise.all([run("applyEffect(item, 5, 100)"), run("applyEffect(item, 5, 60)")]);
+  check("two quick changes while Premiere adds the effect: one effect, the last value", comps.length === 1 && comps[0].v["Match Slot"] === 5 && comps[0].v.Intensity === 60, JSON.stringify(comps));
   run(`var CLIP = []; HOST.canApply = () => true; HOST.apply = async (t, s, i) => { CLIP.push([s, i]); };
        state.rid = "r"; state.slot = 10; state.matchTarget = {}; state.views = {}; state.look = "scene"; state.looks = ["scene", "grade"]; _resetAdjust();`);
   const move = (id, v) => run(`$("${id}").value = "${v}"; onAdjust("${id}");`), clip = () => run("CLIP[CLIP.length - 1] || []");

@@ -944,6 +944,9 @@ def library_del(req: LibDelReq):
     return {"ok": True}
 
 
+_GROUP_WAIT = 90         # seconds for reading all clips of a timeline; the panel waits 120
+
+
 class GroupShotsReq(BaseModel):
     items: list          # [{id, path, in?, out?}] — one timeline clip each
 
@@ -973,15 +976,22 @@ def group_shots(req: GroupShotsReq):
             except Exception:
                 return it["id"], None
 
+        # Media on a drive that dropped must not hold the rest up: whatever has
+        # not answered after _GROUP_WAIT counts as unreadable.
+        # No `with`: leaving that block waits for every thread, however long.
         sigs = {}
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        until = time.monotonic() + _GROUP_WAIT
+        ex = ThreadPoolExecutor(max_workers=4)
+        try:
             futs = {ex.submit(sig, it): it["id"] for it in items}
             for fu, iid in futs.items():
                 try:
-                    rid_, h = fu.result(timeout=30)   # offline/NAS media must not wedge the pool
+                    rid_, h = fu.result(timeout=max(0.0, until - time.monotonic()))
                     sigs[rid_] = h
                 except Exception:
                     sigs[iid] = None
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
 
         ids = [it["id"] for it in items if sigs.get(it["id"]) is not None]
         failed = [it["id"] for it in items if sigs.get(it["id"]) is None]

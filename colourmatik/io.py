@@ -69,7 +69,9 @@ def _cap_size(arr: np.ndarray, max_side: int | None = MAX_SIDE) -> np.ndarray:
 def load_image(path: str | Path) -> np.ndarray:
     """Load an image as display-encoded float RGB in [0,1], shape (H,W,3)."""
     try:
-        arr = iio.imread(path)
+        # index=0: only the first picture. Without it a video that reaches this
+        # reader is decoded whole (30 s of 720p took 5 GB).
+        arr = iio.imread(path, index=0)
     except Exception as e:
         name = Path(path).name
         raise ValueError(
@@ -77,7 +79,7 @@ def load_image(path: str | Path) -> np.ndarray:
             f"clip — After Effects comps (.aep), nested sequences, titles/graphics and "
             f"offline clips can't be sampled directly."
         ) from e
-    while arr.ndim > 3:              # animated PNG/GIF -> (N,H,W,C); take the first frame
+    while arr.ndim > 3:              # some readers still give (N,H,W,C)
         arr = arr[0]
     if arr.dtype == np.uint8:
         arr = arr.astype(np.float64) / 255.0
@@ -144,7 +146,8 @@ def _probe_video(video: str | Path) -> dict:
                 ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                  "stream=width,height,pix_fmt,color_range,color_space,color_transfer,"
                  "color_primaries:format=duration", "-of", "json", str(video)],
-                capture_output=True, text=True, check=True, timeout=30)
+                capture_output=True, check=True, timeout=30,
+                encoding="utf-8", errors="replace")       # not the system's code page: "Şehir.mp4"
             j = json.loads(out.stdout or "{}")
             for k, v in (j.get("streams") or [{}])[0].items():
                 if v not in (None, "", "unknown", "unspecified"):
@@ -157,12 +160,13 @@ def _probe_video(video: str | Path) -> dict:
     if "duration" not in info or "pix_fmt" not in info:
         try:
             out = subprocess.run([_ffmpeg_exe(), "-hide_banner", "-i", str(video)],
-                                 capture_output=True, text=True, timeout=30)
+                                 capture_output=True, timeout=30, encoding="utf-8", errors="replace")
             for k, v in _parse_ffmpeg_banner(out.stderr).items():
                 info.setdefault(k, v)
         except Exception:
             pass
-    _PROBE_CACHE[key] = info
+    if info:                            # a drive that was asleep must not count as "no tags" all day
+        _PROBE_CACHE[key] = info
     return info
 
 
@@ -198,12 +202,15 @@ def _decode_plan(info: dict) -> tuple[list, str | None]:
     csp = str(info.get("color_space", ""))
     prim = str(info.get("color_primaries", ""))
     rng = "pc" if info.get("color_range") == "pc" or pix.startswith("yuvj") else "tv"
-    hdr = trc in _HDR_TRANSFERS or csp.startswith("bt2020") or prim == "bt2020"
+    # Only the transfer tag says HDR. BT.2020 colours without one are LOG footage
+    # (Apple Log and others): until 2.0 those were tone-mapped as if they were
+    # HLG, and the grade was then put on a picture that looks nothing like it.
+    hdr = trc in _HDR_TRANSFERS
     if hdr:
         matrix = "bt2020"
-        hdr_trc = trc if trc in _HDR_TRANSFERS else "arib-std-b67"
+        hdr_trc = trc
     else:
-        matrix = _SWS_MATRIX.get(csp) or ("bt709" if (h >= 720 or w >= 1280) else "bt601")
+        matrix = _SWS_MATRIX.get(csp) or ("bt2020" if prim == "bt2020" else "bt709" if (h >= 720 or w >= 1280) else "bt601")
         hdr_trc = None
     args = ["-vf", f"scale=in_color_matrix={matrix}:in_range={rng}:out_range=pc"]
     if hdr:
@@ -300,22 +307,16 @@ def _keep_dominant(frames: list, n: int) -> list:
     return [frames[i] for i in keep]
 
 
-def extract_frame(video: str | Path, t: float | None = None,
-                  max_side: int | None = MAX_SIDE) -> np.ndarray:
-    """Extract one representative frame (default: middle) as encoded float RGB,
-    area-downscaled to max_side on the long side (None = native size)."""
-    dur = _probe_duration(video)
-    if t is None:
-        t = (dur / 2.0) if dur else 0.5
-    elif dur:
-        # clamp into the clip, staying a frame's-worth clear of the end (seeking to
-        # the very last millisecond yields no frame on most codecs)
-        margin = 0.1 if dur > 1.0 else max(1e-3, dur * 0.1)
-        t = max(0.0, min(float(t), dur - margin))
-    else:
-        t = max(0.0, float(t))
-    info = _probe_video(video)
-    extra, hdr_trc = _decode_plan(info)
+class MediaTimeout(ValueError):
+    """The file did not answer in time (a network drive that dropped)."""
+
+
+_READ_TIMEOUT = 60       # seconds for one frame
+
+
+def _frame_at(video: str | Path, t: float, max_side: int | None) -> np.ndarray | None:
+    """The frame at `t`; None when ffmpeg opens the file but has no picture there."""
+    extra, hdr_trc = _decode_plan(_probe_video(video))
     base = [_ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", f"{t:.3f}",
             "-i", str(video), "-frames:v", "1"]
     # Fast path: the frame comes back through a pipe as a PPM (raw bytes with a
@@ -326,35 +327,64 @@ def extract_frame(video: str | Path, t: float | None = None,
     pix = ["-pix_fmt", "rgb48be"] if hdr_trc else ["-pix_fmt", "rgb24"]
     try:
         r = subprocess.run(base + vf + pix + ["-f", "image2pipe", "-vcodec", "ppm", "-"],
-                           capture_output=True, check=True)
+                           capture_output=True, check=True, timeout=_READ_TIMEOUT)
         img = _parse_ppm(r.stdout, max_side=max_side)
         if img is not None:
             return _hdr_to_sdr(img, hdr_trc) if hdr_trc else img
+        if not r.stdout:
+            return None
     except (subprocess.CalledProcessError, FileNotFoundError, ValueError):
         pass
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "frame.png"
         try:
-            try:
-                subprocess.run(base + extra + [str(out)], check=True)
-            except subprocess.CalledProcessError:
-                if not extra:
-                    raise
-                # an exotic build without the scale options: plain decode beats no frame
-                extra, hdr_trc = [], None
-                subprocess.run(base + [str(out)], check=True)
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            raise ValueError(
-                f"Couldn't extract a frame from '{Path(video).name}' — the clip may be "
-                f"corrupt, an unsupported codec, or offline."
-            ) from e
-        if not out.exists():                 # fast-seek past EOF writes nothing
-            raise ValueError(
-                f"Couldn't read a frame from '{Path(video).name}' at {t:.2f}s "
-                f"(is the requested time past the end of the clip?)."
-            )
+            subprocess.run(base + extra + [str(out)], check=True, timeout=_READ_TIMEOUT)
+        except subprocess.CalledProcessError:
+            if not extra:
+                raise
+            # an exotic build without the scale options: plain decode beats no frame
+            hdr_trc = None
+            subprocess.run(base + [str(out)], check=True, timeout=_READ_TIMEOUT)
+        if not out.exists():
+            return None
         img = _cap_size(load_image(out), max_side)
         return _hdr_to_sdr(img, hdr_trc) if hdr_trc else img
+
+
+def extract_frame(video: str | Path, t: float | None = None,
+                  max_side: int | None = MAX_SIDE) -> np.ndarray:
+    """Extract one representative frame (default: middle) as encoded float RGB,
+    area-downscaled to max_side on the long side (None = native size)."""
+    name = Path(video).name
+    if Path(video).suffix.lower() in (".heic", ".heif"):
+        # ffmpeg gives one 512 px tile of these, never the picture
+        raise ValueError(f"'{name}' is a HEIC photo, which can't be read. Save it as JPEG or PNG and use that.")
+    dur = _probe_duration(video)
+    if t is None:
+        t = (dur / 2.0) if dur else 0.5
+    elif dur:
+        # clamp into the clip, staying a frame's-worth clear of the end (seeking to
+        # the very last millisecond yields no frame on most codecs)
+        margin = 0.1 if dur > 1.0 else max(1e-3, dur * 0.1)
+        t = max(0.0, min(float(t), dur - margin))
+    else:
+        t = max(0.0, float(t))
+    # No picture there: the sound runs longer than the picture, the copy is not
+    # finished, or it is a still without a length (PSD, DPX) that only has t = 0.
+    # Take the nearest earlier frame there is.
+    for at in [t] + ([t * k for k in (0.9, 0.75, 0.5, 0.25)] if dur else []) + [0.0]:
+        try:
+            img = _frame_at(video, at, max_side)
+        except subprocess.TimeoutExpired as e:
+            raise MediaTimeout(f"'{name}' did not answer. Is its drive connected?") from e
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            raise ValueError(
+                f"Couldn't extract a frame from '{name}' — the clip may be "
+                f"corrupt, an unsupported codec, or offline."
+            ) from e
+        if img is not None:
+            return img
+    raise ValueError(f"Couldn't read a frame from '{name}' — there is no picture in it.")
 
 
 def _parse_ppm(data: bytes, max_side: int | None = None) -> np.ndarray | None:
@@ -467,8 +497,13 @@ def load_any(path: str | Path, t: float | None = None, frames: int = 1,
             return _strip_black_bars(extract_frame(path, t, max_side=max_side))
         return extract_frames(path, frames, start=start, end=end, robust=robust,
                               max_side=max_side)
+    except MediaTimeout:
+        raise                       # asking the same drive again would only wait again
     except (ValueError, OSError, subprocess.SubprocessError) as why:
         try:
-            return _cap_size(load_image(path), max_side)
+            img = load_image(path)
         except Exception:
             raise why               # it was a clip after all: say what is wrong with the clip
+        if t is None and frames > 1:        # callers slice the stack back apart
+            return np.concatenate([_cap_size(img, min(max_side or POOL_SIDE, POOL_SIDE))] * frames, axis=0)
+        return _cap_size(img, max_side)

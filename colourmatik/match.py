@@ -556,7 +556,6 @@ def _naturalness(probe: dict, lut: np.ndarray, tf: str) -> dict:
     luma = 0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]
     flat = out.reshape(-1, 3)
     ok = cs.encoded_to_oklab(flat, tf)
-    C = np.hypot(ok[:, 1], ok[:, 2])
     lap_out = laplace(luma)
     m = {"detail": float(np.std(lap_out)) / probe["lap"],
          "clip_inc": float(np.mean((luma <= 2 / 255) | (luma >= 253 / 255))) - probe["clip"],

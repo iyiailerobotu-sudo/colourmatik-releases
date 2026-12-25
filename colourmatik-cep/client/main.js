@@ -199,7 +199,7 @@ async function _pick(side) {
     let clip = null;
     try { clip = await Promise.race([HOST.pick(), _sleep(60000).then(() => { throw new Error(HOST.name + " did not answer. Try again."); })]); }
     finally { clearTimeout(slow); _busy = ""; refreshRun(); }
-    if (!clip || !clip.path) return setStatus("Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
+    if (!clip || !clip.path) return setStatus((clip && clip.title) || "Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
     if (side === "ref") { state.ref = clip; _show("lib-save", true); $("lib-save").textContent = "Save"; }
     else { state.target = clip; _closeResult(); }
     refreshRun();

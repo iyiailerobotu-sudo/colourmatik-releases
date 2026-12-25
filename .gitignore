@@ -35,3 +35,7 @@ windows/setup/colourMatik-windows-setup.exe
 
 # The engine runtime the Mac installer bundles (mac/app/build-runtime.sh)
 /runtime/
+
+# lists of clips on one computer (tests/eval_real.py)
+tests/real_clips.txt
+tests/real_pairs.txt

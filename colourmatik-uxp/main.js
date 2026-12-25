@@ -34,6 +34,7 @@ async function getSelected() {
   if (!project) throw new Error("No project is open.");
 
   const seq = await project.getActiveSequence();
+  let noFile = false;            // a timeline clip is selected, but it has no media file
   if (seq) {
     const tsel = await seq.getSelection();
     const clips = tsel ? await tsel.getTrackItems() : [];
@@ -49,9 +50,12 @@ async function getSelected() {
         }
       } catch (e) {}
       if (typeof c.getComponentChain === "function") {      // video clip on the timeline
-        const pi = await c.getProjectItem();
-        const clip = ppro.ClipProjectItem.cast(pi);
-        const p = clip ? await clip.getMediaFilePath() : null;
+        let p = null;
+        try {
+          const clip = ppro.ClipProjectItem.cast(await c.getProjectItem());
+          p = clip ? await clip.getMediaFilePath() : null;
+        } catch (e) {}
+        if (!p) noFile = true;
         if (p) {
           // The segment actually used in the edit (source-media seconds). Long
           // source files hold many scenes — sampling only this range is what
@@ -106,6 +110,9 @@ async function getSelected() {
       }
     }
   }
+  // Never fall through to whatever is highlighted in the Project panel: that is
+  // another clip, and only the small picture would show it.
+  if (noFile) return { path: null, title: "Can't use this.", message: "This item has no media file: nested sequences, titles and adjustment layers can't be read. Select a normal clip." };
   const sel = await ppro.ProjectUtils.getSelection(project);
   const items = sel ? await sel.getItems() : [];
   for (const it of items) {
@@ -157,7 +164,16 @@ function setEffectParams(project, fx, values) {
   return ok;
 }
 
-async function applyEffect(trackItem, slot, intensityPct) {
+/* One at a time: two overlapping calls both found no effect on the clip and both
+ * added one (moving Strength while Premiere was still adding it). A call that
+ * hangs holds the next one up for 5 s at most. */
+let _applying = Promise.resolve();
+function applyEffect(trackItem, slot, intensityPct) {
+  const run = _applying.then(() => _applyEffect(trackItem, slot, intensityPct));
+  _applying = Promise.race([run.catch(() => {}), _sleep(5000)]);
+  return run;
+}
+async function _applyEffect(trackItem, slot, intensityPct) {
   const project = await ppro.Project.getActiveProject();
   const fx = await ensureEffect(project, trackItem);
   if (!fx) throw new Error("couldn't add the colourMatik effect");
@@ -222,7 +238,8 @@ const HOST = {
   startHint: _isWindows() ? "Click \"colourMatik Engine\" in the Start menu. This panel notices by itself." : "",
   async pick() {
     const s = await getSelected();
-    return s.path ? { path: s.path, at: typeof s.atS === "number" ? s.atS : null, start: s.inS, end: s.outS, item: s.trackItem } : null;
+    return s.path ? { path: s.path, at: typeof s.atS === "number" ? s.atS : null, start: s.inS, end: s.outS, item: s.trackItem }
+      : (s.message ? { title: s.title, message: s.message } : null);
   },
   canApply: (clip) => !!(clip && clip.item),
   apply: (clip, slot, strength) => applyEffect(clip.item, slot, strength),
@@ -341,7 +358,7 @@ async function _pick(side) {
     let clip = null;
     try { clip = await Promise.race([HOST.pick(), _sleep(60000).then(() => { throw new Error(HOST.name + " did not answer. Try again."); })]); }
     finally { clearTimeout(slow); _busy = ""; refreshRun(); }
-    if (!clip || !clip.path) return setStatus("Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
+    if (!clip || !clip.path) return setStatus((clip && clip.title) || "Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
     if (side === "ref") { state.ref = clip; _show("lib-save", true); $("lib-save").textContent = "Save"; }
     else { state.target = clip; _closeResult(); }
     refreshRun();

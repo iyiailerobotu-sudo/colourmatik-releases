@@ -1304,6 +1304,75 @@ def test_scene_match():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_odd_media():
+    """Files that are not a plain clip: each of these gave a wrong picture, no
+    picture or a stuck engine before 2.0 (second independent review)."""
+    print("\n=== 21. Odd media: sound longer than picture, stills, log, dead drives ===")
+    import os, subprocess, tempfile, threading, time
+    from colourmatik import io as cmio
+    ff = cmio._ffmpeg_exe()
+    mk = lambda out, *a: subprocess.run([ff, "-y", "-loglevel", "error", *a, str(out)], check=True)
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        # the picture turns from red to blue half way; the sound goes on after it
+        mk(d / "long sound.mp4", "-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=2", "-f", "lavfi", "-i", "color=blue:s=320x180:r=25:d=2",
+           "-f", "lavfi", "-i", "sine=duration=5", "-filter_complex", "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2:a", "-pix_fmt", "yuv420p")
+        t0 = time.time(); img = cmio.load_any(d / "long sound.mp4", t=4.8)
+        check("past the last picture: the nearest earlier frame, not the first one", img.shape == (180, 320, 3)
+              and img[..., 2].mean() > 0.8 and img[..., 0].mean() < 0.2, f"({img.reshape(-1, 3).mean(0).round(2)}, {time.time() - t0:.1f} s)")
+        real, seen = cmio.iio.imread, []
+        cmio.iio.imread = lambda *a, **k: (seen.append(k), real(*a, **k))[1]
+        try:
+            cmio.load_image(d / "long sound.mp4")
+        finally:
+            cmio.iio.imread = real
+        check("the image reader never decodes a whole video", seen == [{"index": 0}], f"({seen})")
+        mk(d / "still.dpx", "-f", "lavfi", "-i", "color=green:s=320x180", "-frames:v", "1")
+        check("a DPX still is read with the playhead anywhere on it", cmio.load_any(d / "still.dpx", t=3.2).shape == (180, 320, 3))
+        mk(d / "still.tga", "-f", "lavfi", "-i", "testsrc=s=320x180", "-frames:v", "1")
+        check("a single picture asked for as five frames is five whole pictures",
+              cmio.load_any(d / "still.tga", frames=5).shape == (900, 320, 3), f"({cmio.load_any(d / 'still.tga', frames=5).shape})")
+        mk(d / "Şehir Álbum Москва.mp4", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1", "-pix_fmt", "yuv420p",
+           "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
+        calls, run = [], cmio.subprocess.run
+        cmio.subprocess.run = lambda *a, **k: (calls.append(k), run(*a, **k))[1]
+        try:
+            info = cmio._probe_video(d / "Şehir Álbum Москва.mp4")
+        finally:
+            cmio.subprocess.run = run
+        check("clip facts are read as UTF-8 whatever the system's code page", bool(calls) and
+              all(k.get("encoding") == "utf-8" for k in calls) and info.get("color_space") == "bt709" and info.get("duration") == 1.0, f"({info})")
+        n = len(cmio._PROBE_CACHE); cmio._probe_video(d / "not here.mp4")
+        check("a file that did not answer is asked again next time", len(cmio._PROBE_CACHE) == n)
+        if os.name != "nt":
+            from colourmatik import webapp as W
+            os.mkfifo(d / "dead drive.mov")
+            limit, cmio._READ_TIMEOUT = cmio._READ_TIMEOUT, 2
+            cmio._PROBE_CACHE[(str(d / "dead drive.mov"), (d / "dead drive.mov").stat().st_mtime_ns, 0)] = {"duration": 5.0}
+            t0 = time.time()
+            try:
+                cmio.load_any(d / "dead drive.mov", t=1.0); why = "read"
+            except ValueError as e:
+                why = str(e)
+            finally:
+                cmio._READ_TIMEOUT = limit
+            check("a drive that stopped answering ends in an error that says so", "did not answer" in why and time.time() - t0 < 8, f"({why}, {time.time() - t0:.1f} s)")
+            held, real, wait = threading.Event(), cmio.load_any, W._GROUP_WAIT
+            cmio.load_any = lambda path, **k: held.wait(20) if "dead" in str(path) else real(path, **k)
+            W._GROUP_WAIT, t0 = 2, time.time()
+            try:
+                g = W.group_shots(W.GroupShotsReq(items=[{"id": 0, "path": str(d / "dead drive.mov")}, {"id": 1, "path": str(d / "still.dpx")}]))
+            finally:
+                cmio.load_any, W._GROUP_WAIT = real, wait; held.set()
+            check("one dead clip does not hold up the whole timeline", isinstance(g, dict) and g["ok"] and g["failed"] == [0]
+                  and g["groups"] == [[1]] and time.time() - t0 < 5, f"({g if isinstance(g, dict) else g.body}, {time.time() - t0:.1f} s)")
+    plan = lambda **k: cmio._decode_plan({"pix_fmt": "yuv422p10le", "width": 1920, "height": 1080, **k})
+    a, trc = plan(color_space="bt2020nc", color_primaries="bt2020")
+    check("BT.2020 without an HDR curve is log footage: decoded, never tone-mapped", trc is None and "in_color_matrix=bt2020" in a[1], f"({a}, {trc})")
+    check("HLG and PQ are still tone-mapped", plan(color_space="bt2020nc", color_transfer="arib-std-b67")[1] == "arib-std-b67"
+          and plan(color_space="bt2020nc", color_transfer="smpte2084")[1] == "smpte2084")
+
+
 def test_names():
     """Every name the engine uses exists - also on the lines no other test
     reaches, where a typo or a careless deletion would wait for a user."""
@@ -1361,6 +1430,7 @@ if __name__ == "__main__":
     test_face_anchor()
     test_scene_match()
     test_names()
+    test_odd_media()
     test_panels()
     print("\n" + ("=" * 48))
     if FAILS:
