@@ -1,5 +1,4 @@
-# colourMatik — base engine (classical colour science). Python 3.11.
-# Local AI (Cinematic AI / CanonCGT + SegFormer) deps live in requirements-ai.txt.
+# colourMatik engine. Python 3.11.
 # One-shot setup for everything:  ./setup.sh
 numpy>=2,<3
 scipy>=1.12

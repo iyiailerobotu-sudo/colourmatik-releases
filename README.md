@@ -135,7 +135,6 @@ Run the tests with `PYTHONPATH=. ./.venv/bin/python tests/run_tests.py`.
 - The matching network (`colourmatik/models/shotmatch.npz`) was trained for colourMatik on photos of the public COCO
   data set. No user footage was used.
 - **YuNet** (OpenCV Zoo, MIT) — face detection.
-- Optional, developer installs only: **CanonCGT** (CVPR 2026, [repo](https://github.com/Jinwon-Ko/CanonCGT), Apache-2.0) and **SegFormer** (NVIDIA).
 - Classical transport after Reinhard (2001) and Pitié & Kokaram (Monge–Kantorovich / IDT).
 
 Personal tool by **Sevki Bugra Ozbek** — [catheadai.com](https://catheadai.com).

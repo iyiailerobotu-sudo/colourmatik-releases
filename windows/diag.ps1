@@ -395,7 +395,7 @@ if ($diskVer -and $liveVer -ne $diskVer) {
         } catch {}
     }
     if ($ok) { Say ("  ENGINE NOW v" + $ok + " - all good") }
-    else { Say "  engine did not come up in 90s - it can need a few minutes on first run (AI libraries); check again with: irm http://127.0.0.1:8765/version" }
+    else { Say "  engine did not come up in 90s - it can need a few minutes on first run; check again with: irm http://127.0.0.1:8765/version" }
 } elseif ($diskVer) {
     Say ("engine already matches the install (v" + $diskVer + ")")
 }

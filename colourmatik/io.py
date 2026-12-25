@@ -36,7 +36,6 @@ def _ffmpeg_exe() -> str:
     return _FFMPEG
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
-VIDEO_EXTS = {".mov", ".mp4", ".mxf", ".m4v", ".avi", ".mkv", ".mts", ".braw"}
 
 # Frames only ever feed colour STATISTICS (300k sampled pixels), the preview
 # (960 px) and thumbnails - never a full-resolution output. Decoding 4K/6K frames
@@ -44,6 +43,7 @@ VIDEO_EXTS = {".mov", ".mp4", ".mxf", ".m4v", ".avi", ".mkv", ".mts", ".braw"}
 # candidate frames held as float64) and would swap or crash an 8-16 GB machine.
 # Area-averaged down to 1920 px on the long side; HD and smaller are untouched.
 MAX_SIDE = 1920
+POOL_SIDE = 960        # several frames of one clip: colours are read from them, never pixels
 
 
 def _cap_size(arr: np.ndarray, max_side: int | None = MAX_SIDE) -> np.ndarray:
@@ -92,11 +92,6 @@ def load_image(path: str | Path) -> np.ndarray:
     elif arr.shape[-1] == 2:               # grayscale + alpha, Pillow "LA" (H,W,2)
         arr = np.repeat(arr[..., :1], 3, axis=-1)
     return np.ascontiguousarray(arr[..., :3])  # RGB / RGBA -> RGB
-
-
-def save_image(path: str | Path, enc: np.ndarray) -> None:
-    a = np.clip(enc, 0.0, 1.0)
-    iio.imwrite(path, (a * 255.0 + 0.5).astype(np.uint8))
 
 
 _PROBE_CACHE: dict = {}
@@ -392,11 +387,11 @@ def _parse_ppm(data: bytes, max_side: int | None = None) -> np.ndarray | None:
         if len(data) - pos < n_val:
             return None
         arr = np.frombuffer(data, dtype=np.uint8, count=n_val, offset=pos).reshape(h, w, 3)
-        return _cap_size(arr, max_side).astype(np.float64) / float(maxval)
+        return _cap_size(arr, max_side).astype(np.float32) / np.float32(maxval)
     if len(data) - pos < n_val * 2:
         return None
     arr = np.frombuffer(data, dtype=">u2", count=n_val, offset=pos).reshape(h, w, 3).astype(np.uint16)
-    return _cap_size(arr, max_side).astype(np.float64) / float(maxval)
+    return _cap_size(arr, max_side).astype(np.float32) / np.float32(maxval)
 
 
 def extract_frames(video: str | Path, n: int = 3,
@@ -422,6 +417,7 @@ def extract_frames(video: str | Path, n: int = 3,
     if n <= 1:
         mid = ((lo + hi) / 2.0) if hi is not None else None
         return extract_frame(video, mid, max_side=max_side)
+    max_side = min(max_side or POOL_SIDE, POOL_SIDE)
     if not dur:
         # duration unknown -> can't spread samples; replicate the one frame so the
         # contract "n>1 returns n stacked frames" holds for every caller that
@@ -438,7 +434,7 @@ def extract_frames(video: str | Path, n: int = 3,
     # each frame is an independent ffmpeg seek+decode: run a few at once (the
     # two clips are already decoded in parallel one level up)
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=min(3, len(times))) as ex:
+    with ThreadPoolExecutor(max_workers=min(4, len(times))) as ex:
         frames = list(ex.map(lambda tt: _strip_black_bars(extract_frame(video, tt, max_side=max_side)),
                              times))
     if m > n:
@@ -471,5 +467,8 @@ def load_any(path: str | Path, t: float | None = None, frames: int = 1,
             return _strip_black_bars(extract_frame(path, t, max_side=max_side))
         return extract_frames(path, frames, start=start, end=end, robust=robust,
                               max_side=max_side)
-    except Exception:
-        return _cap_size(load_image(path), max_side)
+    except (ValueError, OSError, subprocess.SubprocessError) as why:
+        try:
+            return _cap_size(load_image(path), max_side)
+        except Exception:
+            raise why               # it was a clip after all: say what is wrong with the clip

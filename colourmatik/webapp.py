@@ -25,10 +25,9 @@ import traceback
 from . import __version__
 import numpy as np
 from . import io as cmio
-from . import colorspace as cs
 from .match import match, match_shots, format_report
 from . import scene as scene_mod
-from .lut import (write_cube, apply_lut, apply_lut_points, apply_intensity, resample_lut,
+from .lut import (write_cube, apply_lut, apply_intensity, resample_lut,
                   fit_wb_tone, decompose_residual, recompose_lut)
 from .viz import make_comparison
 from .metrics import image_delta_e00, summarize
@@ -36,23 +35,6 @@ from .metrics import image_delta_e00, summarize
 app = FastAPI(title="colourMatik")
 
 
-def _warm_ai_models_disabled():
-    """Fetch/load the AI models in the BACKGROUND right after the engine starts.
-    EoMT (~1.2GB) and ModFlows (~170MB) download once per machine; without this
-    the user's FIRST match silently pays that download and the progress bar
-    looks frozen for minutes ("stuck at 67%")."""
-    def _warm():
-        try:
-            from . import neural as _nn
-            _nn.available()
-        except Exception:
-            pass
-        try:
-            from . import modflows as _mf
-            _mf.available()
-        except Exception:
-            pass
-    threading.Thread(target=_warm, daemon=True).start()
 # UXP panels (and any local caller) fetch this server cross-origin.
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
                    allow_headers=["*"])
@@ -137,11 +119,12 @@ def _touch_job(rid: str):
             _RESULTS[rid] = c
 
 
-def _remember(rid: str, cube: Path, job: dict | None = None) -> None:
+def _remember(rid: str, cube: Path | None, job: dict | None = None) -> None:
     """Store a match's result + evict the oldest so memory AND disk can't grow
     unbounded (each match holds a LUT + frames in RAM and a WORK/<uuid> dir on disk)."""
     with _LOCK:
-        _RESULTS[rid] = cube
+        if cube is not None:
+            _RESULTS[rid] = cube
         if job is not None:
             _JOBS[rid] = job
         while len(_RESULTS) > _MAX_CACHE:
@@ -173,7 +156,7 @@ _LUT_DIRS = [
 ]
 
 
-def _install_lut(lut, tf: str, name: str = "colourMatik") -> None:
+def _install_lut(lut, name: str = "colourMatik") -> None:
     """Drop the winning LUT into Premiere's LUT folders (a convenience for the
     Lumetri dropdowns). Written once and copied, and called from a background
     thread by the match: nothing the panel waits for depends on it."""
@@ -323,7 +306,7 @@ def _gc_slots(now: float | None = None) -> dict:
         if not e.get("draft") and e.get("src"):
             newest_final_for_src[e["src"]] = max(newest_final_for_src.get(e["src"], 0.0), t)
     superseded = set()
-    for rid, lst in by_rid.items():
+    for lst in by_rid.values():
         lst.sort()
         keep = {lst[0][1]} | {n for _, n in lst[-2:]}
         for t, n in lst:
@@ -372,23 +355,17 @@ def _gc_slots(now: float | None = None) -> dict:
 
 _METHOD_LABELS = {
     "scene": "Scene match",
-    "canon": "AI grade (CanonCGT)",
-    "neural": "AI scene-match",
     "idt": "distribution (IDT)",
     "grade": "Overall look",
     "mkl": "linear (MKL)",
     "lattice": "3D lattice",
     "poly1": "linear fit", "poly2": "polynomial", "poly3": "polynomial",
     "sep": "filmic (curves+3D)",
-    "flow": "neural flow",
-    "uot": "balanced transport",
 }
 
 
 def _method_label(m: str) -> str:
-    base, _, suffix = m.partition("+")
-    label = _METHOD_LABELS.get(base, base)
-    return label + (" + fine-tune" if suffix == "refine" else "")
+    return _METHOD_LABELS.get(m, m)
 
 
 def _preview_dataurl(ref1, src1, matched1, tf, corresponded, job: Path) -> tuple[str, dict | None, dict | None]:
@@ -470,10 +447,10 @@ def _frame_is_degenerate(img: np.ndarray) -> bool:
 
 
 def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
-             job: Path, title: str, look: str = "exact",
+             job: Path | None, title: str, look: str = "exact",
              src_range: tuple | None = None, ref_range: tuple | None = None,
              src_at: float | None = None, ref_at: float | None = None,
-             job_id: str | None = None, fast: bool = False) -> dict:
+             job_id: str | None = None, fast: bool = False, preview: bool = True) -> dict:
     # Since 2.0 the engine decides by itself what two clips have in common
     # (match_shots). `mode` is what older panels ask for: "Same scene" there
     # meant "compare pixel by pixel", which people chose for two shots of one
@@ -481,19 +458,6 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
     # model still listens to it.
     smart = scene_mod.available() and look != "classic"
     corresponded = (mode == "same") and not smart
-    # A pre-1.7 panel with "Cinematic AI" still selected sends look="ai_grade".
-    # CanonCGT is opt-in now; on machines that still HAVE the old AI stack the
-    # request would otherwise run it on a 7-frame stacked mosaic (the single-
-    # coherent-image special case is gone). Coerce at the boundary: legacy
-    # requests get the same accurate contest as everyone else.
-    if look == "ai_grade":
-        look = "exact"
-    # Frame pooling (stacked frames) helps the classical distribution methods, but the
-    # learned look-transfer (CanonCGT) analyses ONE coherent image — give it a single frame.
-    # "ai_grade" from a pre-1.7 panel: CanonCGT is opt-in now, so the request
-    # degrades to the classical contest — which WANTS pooled frames. The old
-    # single-frame special case would have silently degraded those users'
-    # matches instead.
     f = frames
     if fast:
         f = min(f, 3)            # the draft reads 3 frames; the full pass re-reads properly
@@ -543,11 +507,6 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
 
     _set_progress(job_id, 0.16, "Analysing colour")
     # match() spans 16%..82% of the bar; forward its internal milestones.
-    # Back to the fast, proven core: mkl + sep + idt with the gamut/steepness
-    # guards, judged in Oklab. The heavy AI candidates (EoMT, ModFlows, UOT,
-    # refine) cost 1.4GB of downloads and 15-25s per match for gains the field
-    # never felt — the product this replaces was "fast and right", so that is
-    # the default again. The code stays importable for the future.
     # how many frames each side's stack holds (stills are never stacked): the
     # face finder looks at single frames
     _nf = lambda path, n: n if Path(path).suffix.lower() not in cmio.IMAGE_EXTS else 1
@@ -564,8 +523,7 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
             traceback.print_exc()
             _frame_notes.append("scene matching failed: " + traceback.format_exc(limit=1).strip().splitlines()[-1][:200])
     if res is None:
-        res = match(src, ref, corresponded=corresponded, tf=tf, look="exact", quick=fast,
-                    neural=False, refine=False,
+        res = match(src, ref, corresponded=corresponded, tf=tf, quick=fast,
                     src_frames=_nf(src_path, src_n), tgt_frames=_nf(ref_path, ref_n),
                     progress=_report)
         if look != "classic":       # never a quiet downgrade: the panel says what happened
@@ -581,12 +539,14 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
             res.info["confidence"] = "medium"
 
     _set_progress(job_id, 0.84, "Baking the LUT")
-    cube = job / "colourMatik.cube"
-    write_cube(cube, res.lut, title=title)
+    cube = None
+    if job is not None:
+        cube = job / "colourMatik.cube"
+        write_cube(cube, res.lut, title=title)
     if not fast:
         # expose in Premiere LUT dropdowns (visible after next launch) - best effort,
         # off the response path
-        threading.Thread(target=_install_lut, args=(res.lut.copy(), tf), daemon=True).start()
+        threading.Thread(target=_install_lut, args=(res.lut.copy(),), daemon=True).start()
 
     # Preview uses ONE frame — reuse the first frame already decoded above (each
     # pooled VIDEO clip is n frames stacked vertically) instead of decoding again.
@@ -606,12 +566,10 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
         return arr
     src1 = _first_frame(src, src_path, src_n)
     ref1 = _first_frame(ref, ref_path, ref_n)
-    if fast:
-        preview, db, da = "", None, None       # the full pass renders the real preview
-    else:
-        _set_progress(job_id, 0.92, "Rendering the preview")
-        matched1 = apply_lut(src1, res.lut)
-        preview, db, da = _preview_dataurl(ref1, src1, matched1, tf, corresponded, job)
+    montage, db, da = "", None, None
+    _set_progress(job_id, 0.92, "Rendering the preview")
+    if preview and not fast:
+        montage, db, da = _preview_dataurl(ref1, src1, apply_lut(src1, res.lut), tf, corresponded, job)
 
     rid = uuid.uuid4().hex
     # Store SMALL COPIES of the frames. src1/ref1 are numpy VIEWS into the full
@@ -650,7 +608,6 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
         "report": format_report(res),
         "method": res.method,
         "method_label": _method_label(res.method),
-        "ai_used": res.method.startswith(("neural", "canon")),
         "metric": res.score_metric,
         "scores": res.scores,
         "de_before": db,
@@ -663,8 +620,8 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
                                     "ratio": round(small_src.shape[1] / small_src.shape[0], 4),
                                     "reference_ratio": round(small_ref.shape[1] / small_ref.shape[0], 4)},
         "looks": [{"key": k, "label": _method_label(k)} for k in res.alts],
-        "cube_path": str(cube),
-        "preview": preview,
+        "cube_path": str(cube or ""),
+        "preview": montage,
         "download": f"/download/{rid}",
     }
 
@@ -693,7 +650,7 @@ class PathReq(BaseModel):
     tf: str = "sRGB"
     frames: int = 7            # frames pooled per clip (sampling variance dominates accuracy)
     fast: bool = False         # 2-5s draft: fewer samples/candidates; panel refines after
-    look: str = "exact"        # "exact" = accuracy contest; "ai_grade" = CanonCGT look
+    look: str = "exact"        # "classic" = the 1.x engine; anything else = the engine decides
     # Timeline segment (seconds, source-media-relative). When the panel sends the
     # track item's in/out, sampling stays inside the part actually used in the edit.
     source_in: float | None = None
@@ -707,15 +664,17 @@ class PathReq(BaseModel):
     source_at: float | None = None
     reference_at: float | None = None
     job_id: str | None = None   # client tag so the panel can poll GET /progress/{job_id}
+    preview: bool = True        # the montage and .cube file a 1.x panel shows; the panel now uses `views`
 
 
 @app.post("/match_paths")
 def match_paths(req: PathReq):
     """Match by on-disk file paths — used by the Premiere UXP panel (which sends the
     selected clips' media paths). Reads files directly; nothing is uploaded."""
-    job = WORK / uuid.uuid4().hex
-    job.mkdir(parents=True, exist_ok=True)
+    job = WORK / uuid.uuid4().hex if req.preview else None
     try:
+        if job is not None:
+            job.mkdir(parents=True, exist_ok=True)
         src = Path(req.source_path)
         ref = Path(req.reference_path)
         if not src.exists() or not ref.exists():
@@ -725,12 +684,13 @@ def match_paths(req: PathReq):
                                      src_range=(req.source_in, req.source_out),
                                      ref_range=(req.reference_in, req.reference_out),
                                      src_at=req.source_at, ref_at=req.reference_at,
-                                     job_id=req.job_id, fast=req.fast))
+                                     job_id=req.job_id, fast=req.fast, preview=req.preview))
     except Exception as e:
         traceback.print_exc()
         if req.job_id:
             _set_progress(req.job_id, 1.0, "error")
-        shutil.rmtree(job, ignore_errors=True)   # don't leak the work dir on failure
+        if job is not None:
+            shutil.rmtree(job, ignore_errors=True)   # don't leak the work dir on failure
         return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
 
 
@@ -738,92 +698,6 @@ def match_paths(req: PathReq):
 def get_progress(job_id: str):
     """Live progress for the panel's loading bar (0..1 + a short stage message)."""
     return JSONResponse(_PROGRESS.get(job_id, {"pct": 0.0, "msg": "Starting"}))
-
-
-class BakeReq(BaseModel):
-    rid: str
-    intensity: float = 1.0  # 1.0 = full match; panel maps 0..150% -> 0..1.5
-
-
-@app.post("/bake")
-def bake(req: BakeReq):
-    """Re-bake a prior match at a new intensity: updates the preview live and
-    rewrites the .cube (+ LUT dropdowns). intensity<1 weaker, >1 stronger."""
-    j = _JOBS.get(req.rid)
-    if j is None:
-        return JSONResponse({"ok": False, "error": "unknown rid"}, status_code=404)
-    job = None
-    try:
-        baked = apply_intensity(j["lut"], float(req.intensity))
-        job = WORK / uuid.uuid4().hex
-        job.mkdir(parents=True, exist_ok=True)
-        cube = job / "colourMatik.cube"
-        write_cube(cube, baked, title=f"colourMatik {int(round(req.intensity * 100))}%")
-        _install_lut(baked, j["tf"])
-        matched = apply_lut(j["src1"], baked)
-        preview, _db, da = _preview_dataurl(j["ref1"], j["src1"], matched, j["tf"],
-                                            j["corresponded"], job)
-        rid2 = uuid.uuid4().hex
-        _remember(rid2, cube)
-        return JSONResponse({"ok": True, "download": f"/download/{rid2}",
-                             "cube_path": str(cube), "preview": preview, "de_after": da})
-    except Exception as e:
-        traceback.print_exc()
-        if job is not None:
-            shutil.rmtree(job, ignore_errors=True)   # don't leak the work dir on failure
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
-
-
-def _decompose_lut(lut, tf: str) -> dict:
-    """Project the match LUT onto settable Lumetri sliders (WB + exposure + contrast
-    + saturation), computed in linear light by probing the LUT."""
-    eps = 1e-4
-    # neutral grey ramp -> per-channel gains
-    greys = np.linspace(0.10, 0.90, 9)[:, None] * np.ones((1, 3))
-    lin_in = cs.decode(greys, tf)
-    lin_out = cs.decode(apply_lut_points(lut, greys), tf)
-    k = np.array([np.median(lin_out[:, c] / np.maximum(lin_in[:, c], eps)) for c in range(3)])
-    k = np.maximum(k, eps)
-    g = float(np.exp(np.mean(np.log(k))))            # overall gain (geometric mean)
-    r = k / g                                        # per-channel white-balance ratio (∏r=1)
-
-    exposure = float(np.clip(np.log2(max(g, eps)), -4, 4))
-    FW = 130.0                                       # WB scale -> Lumetri -100..100 (calibrated)
-    temperature = float(np.clip(FW * (np.log(r[0]) - np.log(r[2])) / 2.0, -100, 100))
-    tint = float(np.clip(FW * (np.log(r[1]) - (np.log(r[0]) + np.log(r[2])) / 2.0), -100, 100))
-
-    # contrast from the neutral tone slope (log-log), 0 for a pure gain
-    lg_in = np.log(np.maximum(lin_in.mean(1), eps))
-    lg_out = np.log(np.maximum(lin_out.mean(1) / g, eps))
-    slope = float(np.polyfit(lg_in, lg_out, 1)[0])
-    contrast = float(np.clip(60.0 * (slope - 1.0), -100, 100))
-
-    # saturation from probing saturated primaries/secondaries
-    prim = np.array([[.75, .15, .15], [.15, .75, .15], [.15, .15, .75],
-                     [.75, .75, .15], [.15, .75, .75], [.75, .15, .75]])
-    pin = cs.decode(prim, tf)
-    pout = cs.decode(apply_lut_points(lut, prim), tf)
-    chroma = lambda x: float(np.mean(np.linalg.norm(x - x.mean(1, keepdims=True), axis=1)))
-    saturation = float(np.clip(100.0 * chroma(pout) / max(chroma(pin), eps), 0, 200))
-
-    return {"Exposure": round(exposure, 3), "Temperature": round(temperature, 1),
-            "Tint": round(tint, 1), "Contrast": round(contrast, 1),
-            "Saturation": round(saturation, 1)}
-
-
-@app.post("/decompose")
-def decompose(req: BakeReq):
-    """Return the match as settable Lumetri slider values (auto-applied by the panel,
-    no dropdown). intensity scales the deltas from neutral."""
-    j = _JOBS.get(req.rid)
-    if j is None:
-        return JSONResponse({"ok": False, "error": "unknown rid"}, status_code=404)
-    try:
-        base = _decompose_lut(j["lut"], j["tf"])
-        return {"ok": True, "params": base}
-    except Exception as e:
-        traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
 
 
 class EffectLutReq(BaseModel):
@@ -871,7 +745,7 @@ def alts(rid: str):
             Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype("uint8")).save(bio, format="JPEG", quality=82)
             data = "data:image/jpeg;base64," + _b64.b64encode(bio.getvalue()).decode()
             out.append({"key": name, "label": _method_label(name),
-                        "score": float((j.get("scores") or {}).get(name.partition("+")[0], 0.0)),
+                        "score": float((j.get("scores") or {}).get(name, 0.0)),
                         "preview": data,
                         "chosen": name == j.get("method")})
         return {"ok": True, "alts": out}

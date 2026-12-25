@@ -83,7 +83,7 @@ def _tone_curve(x: np.ndarray, gamma: np.ndarray) -> np.ndarray:
 
 def distort_linear(enc: np.ndarray, tf: str = "sRGB") -> np.ndarray:
     """Pure linear camera difference: white-balance gain + primary cross-mix.
-    fit_linear (affine) should recover this essentially exactly (dE00 ~ 0)."""
+    fit_polynomial(degree=1) should recover this essentially exactly (dE00 ~ 0)."""
     lin = decode(enc, tf)
     A = np.array([[1.10, 0.05, -0.03],
                   [-0.04, 0.94, 0.06],

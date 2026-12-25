@@ -97,13 +97,6 @@ function cm_selLayer(comp) {
  * file directly; a PRECOMP (or solid/text/shape) is rendered to a temp PNG.
  * Returns { path: string|null, diag: string } — diag surfaces WHY it failed. */
 var _cmDiag = "";
-// Does the file exist AND is it readable? File.exists is cached by ExtendScript and
-// unreliable after an external write (saveFrameToPng); open("r") forces a real stat.
-function cm_fileReadable(path) {
-    var f = new File(path); f.encoding = "BINARY";
-    if (f.open("r")) { f.close(); return true; }
-    return false;
-}
 function cm_layerImagePath(L) {
     _cmDiag = "";
     // 1) plain footage file
@@ -288,20 +281,5 @@ function cm_apply(slot, intensity, layerIndex, compId, layerName) {
             return cm_res(false, "Couldn't set Match Slot (wanted " + slot + ", effect has " + gotSlot + "). Remove keyframes from the effect and retry.");
         return cm_res(true, "Applied", '"layer":"' + cm_esc(L.name) + '","slot":' + Math.round(gotSlot));
     } catch (e) { return cm_res(false, "Applied the match, but couldn't add the effect: " + e.toString()); }
-    finally { app.endUndoGroup(); }
-}
-
-/* (C) live intensity — re-set only the Intensity param on the TARGET layer's effect */
-function cm_setIntensity(v, layerIndex, compId, layerName) {
-    var comp = compId ? cm_compForApply(compId) : cm_context();
-    if (!comp) return cm_res(false, "No comp — open a composition first.");
-    app.beginUndoGroup("colourMatik: Intensity");
-    try {
-        var L = cm_layerByIndex(comp, layerIndex, layerName); if (!L) return cm_res(false, "No layer.");
-        var fx = cm_findEffect(L); if (!fx) return cm_res(false, "No colourMatik effect on the layer.");
-        var pInt = fx.property("Intensity");
-        if (pInt && pInt.numKeys === 0) pInt.setValue(Number(v));
-        return cm_res(true, "OK");
-    } catch (e) { return cm_res(false, "intensity error: " + e.toString()); }
     finally { app.endUndoGroup(); }
 }

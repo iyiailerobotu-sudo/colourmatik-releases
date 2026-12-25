@@ -27,8 +27,8 @@ def check(name, cond, detail=""):
 
 
 def save(name, enc):
-    from colourmatik.io import save_image
-    save_image(OUT / name, enc)
+    from PIL import Image
+    Image.fromarray((np.clip(enc, 0, 1) * 255 + 0.5).astype("uint8")).save(OUT / name)
 
 
 def test_accuracy():
@@ -749,7 +749,7 @@ def test_frame_cap_and_solver():
     check("cinema bars are left out of the frame under the playhead", 780 <= b.shape[0] <= 804 and b.shape[1] == 1920
           and b[0].mean() > 0.05 and b[-1].mean() > 0.05, f"(got {b.shape})")
     pooled = cmio.load_any(d / "uhd.mp4", frames=7)
-    check("pooled UHD stack is 7 capped frames", pooled.shape[1] == 1920 and pooled.shape[0] % 1080 == 0,
+    check("pooled UHD stack is 7 capped frames", pooled.shape[1] == cmio.POOL_SIDE and pooled.shape[0] == 7 * 540 and pooled.dtype == np.float32,
           f"(got {pooled.shape})")
     # SciPy < 1.12 has no cg(rtol=...): the lattice fit must still work
     import scipy.sparse.linalg as spla
@@ -1275,6 +1275,26 @@ def test_scene_match():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_names():
+    """Every name the engine uses exists - also on the lines no other test
+    reaches, where a typo or a careless deletion would wait for a user."""
+    print("\n=== 20. Every name the engine uses exists ===")
+    import ast, builtins, symtable
+    missing = []
+    for f in sorted((Path(__file__).resolve().parents[1] / "colourmatik").glob("*.py")):
+        src = f.read_text(encoding="utf-8")
+        top = symtable.symtable(src, f.name, "exec")
+        have = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace()}
+        have |= set(dir(builtins)) | {"__file__", "__name__", "__doc__"} | {n for g in ast.walk(ast.parse(src)) if isinstance(g, ast.Global) for n in g.names}
+        todo = [top]
+        while todo:
+            t = todo.pop()
+            todo += t.get_children()
+            missing += [f"{f.name}:{t.get_name()}:{s.get_name()}" for s in t.get_symbols()
+                        if s.is_referenced() and (s.is_global() or t is top) and s.get_name() not in have]
+    check("no undefined name anywhere in the engine", not missing, str(missing))
+
+
 def test_panels():
     print("\n=== 19. Panels: one source, two hosts ===")
     import re, subprocess
@@ -1311,6 +1331,7 @@ if __name__ == "__main__":
     test_bundled_runtime()
     test_face_anchor()
     test_scene_match()
+    test_names()
     test_panels()
     print("\n" + ("=" * 48))
     if FAILS:

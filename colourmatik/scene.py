@@ -31,6 +31,8 @@ The result is a smooth grade by construction: ten numbers cannot paint a
 blotch. And because they are controls, every one can be trimmed afterwards.
 """
 from __future__ import annotations
+import hashlib
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -93,6 +95,13 @@ def _load():
     return _net, _head
 
 
+def _spread(work, n: int, parts: int = 6) -> None:
+    """work(slice) over 0..n on the free cores. exp and erf run on one core in
+    NumPy / SciPy and were 80% of the time the vision model takes."""
+    step = -(-n // parts)
+    list(_CORES.map(work, [slice(k, k + step) for k in range(0, n, step)]))
+
+
 def _vit(patches: np.ndarray, pos: np.ndarray, N: dict) -> np.ndarray:
     """DINOv2 ViT-S/14: (n, 588) normalised patches -> (n, 768), the tokens of
     blocks 9 and 12, each of unit length."""
@@ -102,16 +111,25 @@ def _vit(patches: np.ndarray, pos: np.ndarray, N: dict) -> np.ndarray:
         m = x.mean(-1, keepdims=True)
         d = x - m
         return d / np.sqrt((d * d).mean(-1, keepdims=True) + 1e-6) * N[k + ".w"] + N[k + ".b"]
+
+    def softmax(part):
+        b = a[part]
+        b -= b.max(-1, keepdims=True)
+        np.exp(b, out=b)
+        b /= b.sum(-1, keepdims=True)
+
+    def gelu(part):
+        b = h[part]
+        b *= 0.5 * (1 + erf(b * np.float32(0.70710678)))
     t = np.concatenate([N["cls"], patches @ N["patch.w"] + N["patch.b"]]) + pos
     n, out = len(t), []
     for i in range(12):
         q, k, v = (norm(t, f"{i}.n1") @ N[f"{i}.qkv.w"] + N[f"{i}.qkv.b"]).reshape(n, 3, 6, 64).transpose(1, 2, 0, 3)
-        a = q @ k.transpose(0, 2, 1) * 0.125
-        a = np.exp(a - a.max(-1, keepdims=True))
-        a /= a.sum(-1, keepdims=True)
+        a = q @ k.transpose(0, 2, 1) * np.float32(0.125)
+        _spread(softmax, 6)
         t = t + ((a @ v).transpose(1, 0, 2).reshape(n, 384) @ N[f"{i}.o.w"] + N[f"{i}.o.b"]) * N[f"{i}.s1"]
         h = norm(t, f"{i}.n2") @ N[f"{i}.f1.w"] + N[f"{i}.f1.b"]
-        h = 0.5 * h * (1 + erf(h * np.float32(0.70710678)))
+        _spread(gelu, n)
         t = t + (h @ N[f"{i}.f2.w"] + N[f"{i}.f2.b"]) * N[f"{i}.s2"]
         if i in (8, 11):
             f = t[1:]
@@ -129,6 +147,10 @@ def _pos(P: np.ndarray, gh: int, gw: int) -> np.ndarray:
     return np.concatenate([cls, out.reshape(gh * gw, -1)])
 
 
+_CORES = ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) - 1)), thread_name_prefix="scene")
+_SEEN: dict = {}            # the last few frames looked at: a reference is used for clip after clip
+
+
 def look_at(img: np.ndarray, tokens: int = TOKENS) -> dict:
     """What every patch of an encoded frame shows, its mean colour, how mixed it is."""
     import cv2
@@ -136,12 +158,20 @@ def look_at(img: np.ndarray, tokens: int = TOKENS) -> dict:
     gw = max(8, int(round(np.sqrt(tokens * w / h))))
     gh = max(8, int(round(gw * h / w)))
     small = cv2.resize(np.ascontiguousarray(np.clip(img, 0, 1), dtype=np.float32), (gw * 14, gh * 14), interpolation=cv2.INTER_AREA)
+    key = (gh, gw, hashlib.blake2b(small, digest_size=16).digest())
+    hit = _SEEN.pop(key, None)
+    if hit is not None:
+        _SEEN[key] = hit                    # most recently used last
+        return hit
     N = _load()[0]
     x = (small - np.float32([0.485, 0.456, 0.406])) / np.float32([0.229, 0.224, 0.225])
     x = x.reshape(gh, 14, gw, 14, 3).transpose(0, 2, 4, 1, 3).reshape(gh * gw, 588)       # channel, row, column
     f = _vit(x, _pos(N["pos"], gh, gw), N)
     p = small.reshape(gh, 14, gw, 14, 3).transpose(0, 2, 1, 3, 4).reshape(gh * gw, 196, 3)
-    return {"f": f, "c": p.mean(1), "s": p.std(1).mean(-1), "grid": (gh, gw)}
+    _SEEN[key] = out = {"f": f, "c": p.mean(1), "s": p.std(1).mean(-1), "grid": (gh, gw)}
+    while len(_SEEN) > 12:
+        _SEEN.pop(next(iter(_SEEN)), None)
+    return out
 
 
 # --------------------------------------------------------------- the network
@@ -254,9 +284,8 @@ def _run(ref: dict, tgt: dict, sim: np.ndarray):
     return u, float(np.exp(h[10])), float(np.mean(vx[:, 0])), float(np.mean(vr[:, 0]))
 
 
-def _pool(frames: list) -> dict:
-    """The patches of up to three frames of one clip, as one set."""
-    L = [look_at(f) for f in frames[:3]]
+def _pool(L: list) -> dict:
+    """The patches of the frames of one clip, as one set."""
     return {k: np.concatenate([x[k] for x in L]) for k in ("f", "c", "s")} if len(L) > 1 else L[0]
 
 
@@ -273,8 +302,9 @@ def solve(target, reference) -> dict:
     if min(f.shape[0] * f.shape[1] for f in target + reference) < 64:
         return {"controls": np.zeros(10), "expected": 9.0, "apart": 9.0, "move": 0.0, "likeness": 0.0}
     _load()
-    with ThreadPoolExecutor(2) as ex:                   # NumPy lets go of the GIL in the big products
-        ref, tgt = ex.map(_pool, (reference, target))
+    with ThreadPoolExecutor(3) as ex:                   # NumPy lets go of the GIL in the big products
+        seen = list(ex.map(look_at, reference[:3] + target[:3]))
+    ref, tgt = _pool(seen[:len(reference[:3])]), _pool(seen[len(reference[:3]):])
     sim = tgt["f"] @ ref["f"].T
     u, exp, a, b = _run(ref, tgt, sim)
     like = float(np.clip((a + b) / 2, 0, 1))

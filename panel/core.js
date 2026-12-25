@@ -207,7 +207,7 @@ async function _matchClips(target, ref, jobId) {
   const j = await postJSON("/match_paths", {
     source_path: target.path, reference_path: ref.path, mode: "auto", tf: $("tf").value || "sRGB", frames: 5,
     source_in: target.start, source_out: target.end, source_at: target.at,
-    reference_in: ref.start, reference_out: ref.end, reference_at: ref.at, job_id: jobId || null,
+    reference_in: ref.start, reference_out: ref.end, reference_at: ref.at, job_id: jobId || null, preview: false,
   }, 300000);
   if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
   return j;

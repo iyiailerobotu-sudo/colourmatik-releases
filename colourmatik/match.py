@@ -6,12 +6,13 @@ output* (i.e. exactly what the .cube will do) versus the reference — so the wi
 is chosen on true deliverable accuracy, not on fitting-space proxies.
 """
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import numpy as np
 
 from . import colorspace as cs
 from . import transforms as tf_mod
-from .metrics import (delta_e00, image_delta_e00, sliced_wasserstein,
+from .metrics import (delta_e00, sliced_wasserstein,
                       summarize, verdict)
 from .lut import (build_lut, apply_lut, apply_lut_points, resample_lut,
                   gamut_guard, lut_steepness, steep_guard)
@@ -106,10 +107,11 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
         res.info = {"kind": "same frame", "confidence": "high", "likeness": 1.0, "expected": 0.5}
         return res
     p(0.15, "Finding the same things in both shots")
-    sol = scene.solve([scene.to_display(f, tf) for f in S], [scene.to_display(f, tf) for f in T])
-    p(0.70, "Building the grade")
-    luts = {"scene": scene.controls_lut(sol["controls"], tf, size),
-            "grade": look_lut(src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed)}
+    with ThreadPoolExecutor(1) as ex:                   # the second look is made meanwhile
+        look = ex.submit(look_lut, src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed)
+        sol = scene.solve([scene.to_display(f, tf) for f in S], [scene.to_display(f, tf) for f in T])
+        p(0.70, "Building the grade")
+        luts = {"scene": scene.controls_lut(sol["controls"], tf, size), "grade": look.result()}
     like, exp = sol["likeness"], sol["expected"]
     best = "scene"
     conf = scene.confidence(sol) if like >= _SAME_PLACE else "low"
@@ -133,8 +135,7 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
           tf: str = "sRGB", size: int = 65, degrees=(1, 2, 3),
           lattice_L: int = 25, sample: int = 300_000, seed: int = 0,
           skin_protect: bool = True, skin_weight: float = 8.0,
-          neural: bool = False, look: str = "exact",
-          refine: bool = False, quick: bool = False, progress=None,
+          quick: bool = False, progress=None,
           src_frames: int = 1, tgt_frames: int = 1, faces: bool = True) -> MatchResult:
     """Match `src_enc` (video 2) to `tgt_enc` (video 1). Returns winning LUT + report.
 
@@ -152,52 +153,11 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
             except Exception: pass
 
     # Sanitize inputs: display-referred [0,1], no NaN/Inf (e.g. a 32-bit float TIFF
-    # can carry NaN). Keeps every downstream path — classical, SegFormer, CanonCGT — safe.
+    # can carry NaN).
     # (one working copy per side: clip copies, nan_to_num then works in place -
     # a 7-frame pooled stack is 350 MB per copy)
     src_enc = np.nan_to_num(np.clip(np.asarray(src_enc, dtype=np.float64), 0.0, 1.0), copy=False)
     tgt_enc = np.nan_to_num(np.clip(np.asarray(tgt_enc, dtype=np.float64), 0.0, 1.0), copy=False)
-
-    # "AI cinematic grade" mode: use the CanonCGT learned reference grade directly,
-    # instead of the accuracy contest. This is a photorealistic *look* transfer, not a
-    # literal distribution match, so it is NOT scored against the classical candidates.
-    if look == "ai_grade":
-        try:
-            from . import canoncgt as cg_mod
-            _p(0.35, "AI cinematic grade")
-            lut = cg_mod.canon_lut(src_enc, tgt_enc, tf, size=size,
-                                   lattice_L=lattice_L, seed=seed)
-        except Exception:
-            lut = None
-        if lut is not None:
-            # Same gamut guard as the classical path: outside the colours the
-            # source actually contains, fall back to the capped global MKL so the
-            # learned grade can't hand out-of-sample pixels something insane.
-            try:
-                _rngg = np.random.default_rng(seed)
-                _Se = src_enc.reshape(-1, 3)
-                _Te = tgt_enc.reshape(-1, 3)
-                _si = (_rngg.choice(_Se.shape[0], 200_000, replace=False)
-                       if _Se.shape[0] > 200_000 else np.arange(_Se.shape[0]))
-                _ti = (_rngg.choice(_Te.shape[0], 200_000, replace=False)
-                       if _Te.shape[0] > 200_000 else np.arange(_Te.shape[0]))
-                _fb = build_lut(tf_mod.fit_mkl(cs.decode(_Se[_si], tf),
-                                               cs.decode(_Te[_ti], tf)),
-                                size=size, tf=tf)
-                lut = gamut_guard(lut, _Se[_si], _fb)
-                lut = steep_guard(lut, _fb)
-            except Exception:
-                pass
-            res = MatchResult(method="canon", scores={"canon": 0.0}, lut=lut, tf=tf,
-                              corresponded=corresponded,
-                              score_metric="AI cinematic grade (CanonCGT)")
-            res.notes.append("AI cinematic grade (CanonCGT): learned photorealistic "
-                             "reference grade (a look transfer, not a literal match).")
-            if corresponded and src_enc.shape == tgt_enc.shape:
-                res.de_before = summarize(image_delta_e00(src_enc, tgt_enc, tf))
-                res.de_after = summarize(image_delta_e00(apply_lut(src_enc, lut), tgt_enc, tf))
-            return res
-        # CanonCGT unavailable -> fall through to the classical accuracy contest.
 
     # Corresponded mode needs pixel-aligned frames; if the two clips differ in
     # resolution, resize the reference onto the source grid so correspondence (and
@@ -232,14 +192,11 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
     S_enc = src_enc.reshape(-1, 3)
     T_enc = tgt_enc.reshape(-1, 3)
 
-    # Quick mode: the 2-5s draft the panel applies immediately while the full
-    # contest keeps running in the background. Fewer samples, cheap candidates
-    # only, no AI, no refine - the full pass hot-swaps the result moments later.
+    # Quick mode: the draft a 1.x panel applies before it asks for the full
+    # match. Fewer samples, cheap candidates only.
     if quick:
         sample = min(sample, 60_000)
         degrees = (1, 2)
-        neural = False
-        refine = False
 
     rng = np.random.default_rng(seed)
 
@@ -281,7 +238,6 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
             weights = 1.0 + skin_weight * skin_p
 
     luts: dict = {}
-    nctx = None  # local-AI (segmentation) context, set in distribution mode if available
     _gate_note = None
     if corresponded:
         # Same content, pixel-aligned: learn the exact map from source->target pairs.
@@ -296,21 +252,6 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
     else:
         # Different scenes / not aligned: match the colour DISTRIBUTIONS.
         _p(0.10, "Matching colour distributions")
-        # ModFlows runs on the GPU while the CPU fits the classical candidates —
-        # the two workloads barely contend, so this is nearly free wall-clock.
-        _flow_box = {}
-        _flow_th = None
-        if neural:
-            def _flow_job():
-                try:
-                    from . import modflows as mf_mod
-                    if mf_mod.loaded_nowait():
-                        _flow_box["lut"] = mf_mod.modflows_lut(src_enc, tgt_enc, size=size)
-                except Exception:
-                    pass
-            import threading as _thr
-            _flow_th = _thr.Thread(target=_flow_job, daemon=True)
-            _flow_th.start()
         luts["mkl"] = build_lut(tf_mod.fit_mkl(Sf_lin, Tf_lin), size=size, tf=tf)  # linear
         luts["sep"] = build_lut(tf_mod.fit_sep(Sf_lin, Tf_lin), size=size, tf=tf)  # 1D curves + 3D residual
         # Hue-preserving Oklab "colorist" transfer: tone curve + balance + saturation.
@@ -355,45 +296,6 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
             lat = tf_mod.fit_lut_lattice(_idt_src_enc, cs.encode(transported, tf),
                                          L=lattice_L, weights=_idt_w)
             luts["idt"] = resample_lut(lat, size)
-        # ModFlows (AAAI 2025, MIT weights) — collect the parallel result.
-        if _flow_th is not None:
-            _flow_th.join(timeout=60)
-            if _flow_box.get("lut") is not None:
-                luts["flow"] = _flow_box["lut"]
-        # Unbalanced Sinkhorn transport (optional — needs torch+geomloss from the
-        # AI extras). Fixes IDT's exact-mass failure: a reference dominated by one
-        # colour (a huge sky) no longer forces that colour onto unrelated content.
-        try:
-            if quick or not neural:
-                raise ImportError("uot belongs to the optional AI stack")
-            _u = np.random.default_rng(seed + 1)
-            cap = 6_000   # tensorized Sinkhorn is O(N*M); 6k points describe a 3D colour cloud fine
-            ui = (_u.choice(Sf_lin.shape[0], cap, replace=False)
-                  if Sf_lin.shape[0] > cap else np.arange(Sf_lin.shape[0]))
-            uj = (_u.choice(Tf_lin.shape[0], cap, replace=False)
-                  if Tf_lin.shape[0] > cap else np.arange(Tf_lin.shape[0]))
-            tx = tf_mod.fit_uot(Sf_lin[ui], Tf_lin[uj])
-            uw = weights[ui] if weights is not None else None
-            luts["uot"] = resample_lut(
-                tf_mod.fit_lut_lattice(Sf_enc[ui], cs.encode(tx, tf),
-                                       L=lattice_L, weights=uw), size)
-        except ImportError:
-            pass          # geomloss not installed -> candidate simply absent
-        except Exception:
-            pass          # never let an optional candidate sink the match
-        # Local-AI candidate #1: scene segmentation -> region-to-region transport.
-        if neural:
-            try:
-                from . import neural as nn_mod
-                if not nn_mod.loaded_nowait():
-                    raise ImportError("segmentation still warming up — skip this round")
-                _p(0.35, "AI scene analysis")
-                nctx = nn_mod.prepare(src_enc, tgt_enc, tf, size=size,
-                                      lattice_L=lattice_L, seed=seed)
-                if nctx is not None:
-                    luts["neural"] = nctx.lut
-            except Exception:
-                nctx = None
 
     # Score every candidate LUT on exactly what it will output. Judged in OKLAB
     # (x100 to keep dE-like magnitudes): near-CAM16 perceptual uniformity without
@@ -427,45 +329,6 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
         for name, lut in luts.items():
             out_ok = cs.encoded_to_oklab(apply_lut_points(lut, S_sc), tf) * 100.0
             scores[name] = float(np.mean(np.linalg.norm(out_ok - tgt_ok, axis=-1)))
-    elif nctx is not None:
-        # AI available: judge REGION BY REGION (sky<->sky, skin<->skin) — the
-        # cross-scene accuracy a single global distance misses — AND by the
-        # neutral global distribution distance.
-        #
-        # Both are needed because the semantic metric is derived from the very
-        # segmentation the "neural" candidate is fitted on: it grades its own
-        # homework. Measured on a two-region test scene, the semantic judge
-        # crowned "neural" (0.133) while a neutral Oklab sliced-Wasserstein put
-        # it LAST (0.209 vs idt's 0.076) — i.e. the engine was shipping the
-        # objectively weaker match. Combining as a geometric mean of each
-        # metric RELATIVE TO ITS OWN BEST keeps the region insight but denies
-        # either judge the power to carry a candidate alone.
-        metric = "region + distribution (combined)"
-        sem, neu = {}, {}
-        # bounded scoring sample (12 metric passes across 6 candidates otherwise
-        # dominates the match); idx must be sliced identically so the semantic
-        # judge still looks up the right per-pixel class labels
-        ssel = (rng.choice(Sf_enc.shape[0], _SCORE_N, replace=False)
-                if Sf_enc.shape[0] > _SCORE_N else np.arange(Sf_enc.shape[0]))
-        Sf_sc, idx_sc = Sf_enc[ssel], idx[ssel]
-        tsel = (rng.choice(Tf_enc.shape[0], _SCORE_N, replace=False)
-                if Tf_enc.shape[0] > _SCORE_N else np.arange(Tf_enc.shape[0]))
-        tgt_ok_s = cs.encoded_to_oklab(Tf_enc[tsel], tf) * 100.0
-        for name, lut in luts.items():
-            out_enc = apply_lut_points(lut, Sf_sc)
-            sem[name] = float(nctx.semantic_distance(out_enc, idx_sc))
-            neu[name] = float(sliced_wasserstein(
-                cs.encoded_to_oklab(out_enc, tf) * 100.0, tgt_ok_s, seed=seed))
-        smin = max(min(sem.values()), 1e-9)
-        nmin = max(min(neu.values()), 1e-9)
-        for name in luts:
-            scores[name] = float(np.sqrt((sem[name] / smin) * (neu[name] / nmin)))
-
-        def _combined(out_enc):          # refine must be judged the SAME way
-            s = float(nctx.semantic_distance(out_enc, idx_sc)) / smin
-            n = float(sliced_wasserstein(
-                cs.encoded_to_oklab(out_enc, tf) * 100.0, tgt_ok_s, seed=seed)) / nmin
-            return float(np.sqrt(s * n))
     else:
         metric = "sliced-Wasserstein (Oklab)"
         ssel = (rng.choice(Sf_enc.shape[0], _SCORE_N, replace=False)
@@ -558,41 +421,6 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
                      f"hue twist {_pm['twist']:.0f} deg, new clipping "
                      f"{100 * max(0.0, _pm['clip_inc']):.1f}%")
 
-    # Residual second pass (distribution mode, AI regions available): apply the
-    # winner, derive a region-to-region correction on (applied, reference), and keep
-    # the composed LUT only if it MEASURABLY improves the region match (+5.5% in
-    # testing). The original nctx stays the judge, so this can never make it worse.
-    if not corresponded and refine and nctx is not None:
-        try:
-            from . import neural as nn_mod
-            _p(0.66, "Fine-tuning the match")
-            applied_enc = apply_lut(src_enc, res.lut)
-            # Reuse both segmentations: the reference is the SAME image, and a LUT
-            # recolours the source without moving object boundaries. This was the
-            # match's single most expensive step (measured 30.8s of a 60s match,
-            # the "stuck at 67%" stall) and it was recomputing known answers.
-            ctx2 = nn_mod.prepare(applied_enc, tgt_enc, tf, size=size,
-                                  lattice_L=lattice_L, seed=seed,
-                                  src_labels=getattr(nctx, "src_map", None),
-                                  ref_labels=getattr(nctx, "ref_map", None))
-            _p(0.76, "Fine-tuning the match")
-            if ctx2 is not None:
-                ax = np.linspace(0.0, 1.0, size)
-                Rg, Gg, Bg = np.meshgrid(ax, ax, ax, indexing="ij")
-                grid = np.stack([Rg, Gg, Bg], -1).reshape(-1, 3)
-                comp = apply_lut_points(ctx2.lut, apply_lut_points(res.lut, grid))
-                comp = comp.reshape(size, size, size, 3)
-                s_base = scores[best]
-                s_comp = _combined(apply_lut_points(comp, Sf_sc))
-                _p(0.86, "Fine-tuning the match")
-                if s_comp < s_base:
-                    res.lut = comp
-                    res.method = best + "+refine"
-                    res.scores[res.method] = float(s_comp)
-                    res.notes.append(f"residual refine: {s_base:.3f} -> {s_comp:.3f}")
-        except Exception:
-            pass
-
     # The gamut guard (the "sometimes the colours go insane" fix) was applied to
     # every candidate before scoring: the winner was fit on sampled pixels only,
     # and in cube regions those samples never touched it is blended toward the
@@ -600,10 +428,8 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
     # out-of-sample colour (flash, neon, deep shadow) can never read
     # extrapolation garbage. (The linear MKL that used to fill this role clipped
     # 8-43% of the picture on real footage when the reference was much darker or
-    # brighter.) A +refine composition is the one thing built after scoring.
+    # brighter.)
     if safe is not None:
-        if res.method.endswith("+refine"):
-            res.lut = steep_guard(gamut_guard(res.lut, Sf_enc, safe), safe)
         # Keep the top runner-up candidates (same guards) so the panel can offer
         # them as alternative looks. Winner goes first under its own name.
         res.alts[res.method] = res.lut.astype(np.float32)
@@ -647,7 +473,7 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
         res = match(src_enc, tgt_enc, corresponded=False, tf=tf, size=size,
                     degrees=degrees, lattice_L=lattice_L, sample=sample,
                     seed=seed, skin_protect=skin_protect, skin_weight=skin_weight,
-                    neural=neural, look=look, refine=refine, quick=quick,
+                    quick=quick,
                     progress=progress)
         res.notes.append("Same-scene mode produced a poor aligned match "
                          f"(dE00 {de_bad:.1f} before fallback); "

@@ -1,7 +1,7 @@
 """Colour-matching transforms. Every transform is a function f: linear_rgb -> linear_rgb.
 
 Two families:
-  * Correspondence-based (fit_linear / fit_polynomial): most accurate when the two
+  * Correspondence-based (fit_polynomial): most accurate when the two
     shots share content (same subject / aligned frames / colour chart). Solves the
     exact map from paired source->target pixels via least squares.
   * Distribution-based (fit_mkl): for different scenes with no correspondence.
@@ -42,11 +42,6 @@ def _poly_features(x: np.ndarray, degree: int) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- correspondence
-def fit_linear(src_lin: np.ndarray, tgt_lin: np.ndarray, ridge: float = 1e-6):
-    """Affine 3x3 + offset. Recovers any linear camera difference (gain/WB/primaries)."""
-    return fit_polynomial(src_lin, tgt_lin, degree=1, ridge=ridge)
-
-
 def fit_polynomial(src_lin: np.ndarray, tgt_lin: np.ndarray, degree: int = 3,
                    ridge: float = 1e-4, weights: np.ndarray | None = None):
     """(Weighted) ridge polynomial regression src->tgt (requires correspondence)."""
@@ -391,36 +386,6 @@ def fit_look(src_lin: np.ndarray, tgt_lin: np.ndarray, skin_src: np.ndarray | No
     f.kind = "grade"  # type: ignore[attr-defined]
     f.info = {"sat_gain": g, "tint_kept": k_tint, "face_anchor": anchor}  # type: ignore[attr-defined]
     return f
-
-
-def fit_uot(src_pts: np.ndarray, tgt_pts: np.ndarray, blur: float = 0.05,
-            reach: float = 0.4) -> np.ndarray:
-    """Unbalanced Sinkhorn transport of `src_pts` toward `tgt_pts` (linear RGB).
-
-    Pitié's IDT matches distributions EXACTLY, mass for mass — so when the
-    reference has, say, a huge blue sky and the target has little of it, exact
-    matching forcibly paints something else sky-blue. Relaxing mass conservation
-    (`reach`) lets modes shift without being conserved, and the entropic `blur`
-    keeps the map smooth (the OT literature's fix for grain/quantisation
-    artifacts of raw transport maps). One Sinkhorn gradient step is the
-    documented GeomLoss colour-transfer recipe. Requires torch+geomloss (the AI
-    extras); callers treat ImportError as 'candidate unavailable'.
-    """
-    import torch
-    from geomloss import SamplesLoss
-    x = torch.tensor(src_pts, dtype=torch.float32, requires_grad=True)
-    y = torch.tensor(tgt_pts, dtype=torch.float32)
-    # backend="tensorized": pure torch, runs everywhere. The faster "online"
-    # backend needs pykeops, which compiles C++ on the user's machine — a
-    # non-starter for a shipped tool. Tensorized is O(N*M) memory, so callers
-    # keep N,M at a few thousand points (plenty for a 3D colour distribution).
-    loss = SamplesLoss("sinkhorn", p=2, blur=blur, reach=reach, scaling=0.8,
-                       backend="tensorized")
-    L = loss(x, y)
-    (g,) = torch.autograd.grad(L, [x])
-    # uniform weights 1/N -> Brenier displacement is -N * grad
-    out = (x - float(len(src_pts)) * g).detach().cpu().numpy()
-    return np.clip(out.astype(np.float64), 0.0, None)
 
 
 def _rand_rotation(d: int, rng) -> np.ndarray:

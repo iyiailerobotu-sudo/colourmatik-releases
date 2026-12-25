@@ -4,7 +4,7 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Vendored third-party model (CanonCGT) + its weights — fetched by ./setup.sh
+# Third-party code some developer machines still have
 vendor/
 
 # Local tool config / editor

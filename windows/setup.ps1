@@ -1,7 +1,5 @@
 # colourMatik — Windows engine setup. Creates the Python venv, installs deps,
-# Fast classical engine only; the heavy local-AI stack is opt-in (see below).
 #   powershell -ExecutionPolicy Bypass -File windows\setup.ps1
-param([switch]$NoAI)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
@@ -105,19 +103,7 @@ Write-Host "==> Installing base engine deps"
 & $python -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Installing the engine's dependencies failed - see the messages above." }
 
-# -NoAI is obsolete: the default IS the classical engine now.
-
-# AI extras are OPT-IN now (kept for the future):
-#   .venv\Scripts\pip install -r requirements-ai.txt
-# (CUDA torch install moved behind the AI opt-in as well.)
-
-# The heavy local-AI stack is OPT-IN now (kept for the future):
-#   .venv\Scripts\pip install -r requirements-ai.txt
-#   git clone https://github.com/Jinwon-Ko/CanonCGT vendor\CanonCGT  (+ weights)
-# The default engine is the fast classical core; nothing here downloads models.
-
 Write-Host "==> Done. Start the engine with:  windows\colourmatik-app.cmd"
-Write-Host "    (First AI run also auto-downloads the SegFormer scene model, ~15MB.)"
 
 # Prove the environment can actually start before declaring success — a silent
 # pip failure used to leave a machine the installer called "complete" and the
