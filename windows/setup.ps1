@@ -4,6 +4,17 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
 
+# What earlier versions shipped and this one no longer has: an update copies over
+# the old program and never took these away (the AI pack alone is 290 MB).
+if (-not (Test-Path ".git")) {
+    foreach ($gone in @("vendor\CanonCGT", "colourmatik-ae", "install.command", "notarize.sh", "NOTARIZE.md", "PLAN-ai-color-match.md",
+                        "requirements-ai.txt", "colourmatik\canoncgt.py", "colourmatik\modflows.py", "colourmatik\neural.py",
+                        "colourmatik-uxp\README.md", "windows\install-windows.cmd", "windows\colourMatik-Setup-Windows.cmd")) {
+        if (Test-Path $gone) { Remove-Item $gone -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if ((Test-Path "vendor") -and -not (Get-ChildItem "vendor" -Force)) { Remove-Item "vendor" -Force -ErrorAction SilentlyContinue }
+}
+
 # The engine's own Python, when Setup carried one (runtime\): its packages are
 # already in it, so nothing is downloaded and pip never runs. .venv is a thin
 # layer over it (--system-site-packages), rebuilt whenever the runtime changes -

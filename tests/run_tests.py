@@ -609,6 +609,18 @@ def test_bundled_runtime():
     check("Setup downloads nothing, and stops the engine before replacing its Python",
           "winget" not in iw + ps + rd("windows/setup/colourMatik.nsi") and
           iw.index("if (Test-Path $rtSrc) { Stop-Engine }") < iw.index('Copy-Item $rtSrc "$rtDst.new"'))
+    import re, subprocess, tempfile
+    gone = re.search(r"rm -rf (vendor/CanonCGT.*?)\n  rmdir", sh, re.S).group(1).replace("\\\n", " ").split()
+    back = [g for g in gone if (root / g).exists()]
+    check("setup takes away what earlier versions shipped - the same list on both systems, nothing this version has",
+          len(gone) == 13 and not back and all('"' + g.replace("/", "\\") + '"' in ps for g in gone), f"({len(gone)} names, still here: {back})")
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td); (d / "vendor/CanonCGT/pretrained").mkdir(parents=True); (d / "vendor/mine").mkdir(); (d / "colourmatik").mkdir()
+        for f in ("vendor/mine/x", "install.command", "colourmatik/neural.py", "colourmatik/match.py", "slot_1.cube"): (d / f).write_text("x")
+        cut = sh[sh.index("if [ ! -e .git ]; then"):sh.index("# A freshly installed engine")]
+        subprocess.run(["bash", "-ec", cut], cwd=d, check=True)
+        left = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+        check("...and leaves everything else alone", left == ["colourmatik/match.py", "slot_1.cube", "vendor/mine/x"], f"({left})")
     ini = rd("colourmatik/__init__.py")
     check("Windows: OpenBLAS is held to one thread before NumPy loads (it crashed the engine), warm-up included",
           'environ["OPENBLAS_NUM_THREADS"] = "1"' in ini and "import numpy" not in ini

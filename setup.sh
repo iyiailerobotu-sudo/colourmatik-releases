@@ -12,6 +12,15 @@ cd "$DIR"
 # A failed write must NEVER kill the setup (set -e) — progress is cosmetic.
 prog() { { [ -n "${COLOURMATIK_PROGRESS:-}" ] && echo "$1|$2|$3" > "$COLOURMATIK_PROGRESS"; } 2>/dev/null || true; }
 
+# What earlier versions shipped and this one no longer has: an update copies over
+# the old program and never took these away (the AI pack alone is 290 MB).
+if [ ! -e .git ]; then
+  rm -rf vendor/CanonCGT colourmatik-ae install.command notarize.sh NOTARIZE.md PLAN-ai-color-match.md \
+         requirements-ai.txt colourmatik/canoncgt.py colourmatik/modflows.py colourmatik/neural.py \
+         colourmatik-uxp/README.md windows/install-windows.cmd windows/colourMatik-Setup-Windows.cmd
+  rmdir vendor 2>/dev/null || true
+fi
+
 # A freshly installed engine is slow the first time it runs: macOS checks every
 # new library when it is first loaded (the first match after an install took
 # 37 s, every later one 4). Run one tiny match here, under the installer's
