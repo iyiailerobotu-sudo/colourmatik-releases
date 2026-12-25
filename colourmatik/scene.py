@@ -290,6 +290,9 @@ def solve(target, reference) -> dict:
         apart = float(np.linalg.norm(oklab(apply_controls(u, tgt["c"])) - oklab(apply_controls(v, tgt["c"])), axis=1).mean() * 100)
         u = u + trust * (v - u) / 2
         u = u + trust * (_colourful(u, X, Y, w) - u)
+    chroma = lambda c: float(np.sqrt((oklab(c)[:, 1:] ** 2).sum(1)).mean() * 100)
+    if like >= 0.55 and chroma(ref["c"]) < 0.15 < chroma(tgt["c"]):     # a black-and-white reference asks for black and white
+        u = np.array([u[0], 0, 0, u[3], 0, 0, u[6], 0, 0, -8.0 / UNIT[9]])
     # A correction no larger than the method's own error is as likely to hurt as
     # to help: it fades out, so shots that already match are left alone.
     # Differences in colour count twice, as they do for the eye.

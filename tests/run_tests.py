@@ -1198,6 +1198,9 @@ def test_scene_match():
             check("a shot that already matches is left alone", after < 2.5, f"(moved by {after:.2f}; the 1.x engine moved real ones by 3.7)")
         else:
             check(f"{name}: comes back to the reference", after < 0.62 * before and r.method == "scene", f"({before:.2f} -> {after:.2f})")
+    grey = lambda x: np.repeat((x @ np.float32([.2126, .7152, .0722]))[..., None], 3, -1).astype(np.float32)
+    bw = apply_lut(close, match_shots(close, grey(wide), size=33).lut)
+    check("a black-and-white reference gives black and white", float(np.ptp(bw, axis=-1).max()) < 0.01, f"(most colour left {float(np.ptp(bw, axis=-1).max()):.3f})")
     check("a ten-number grade is smooth everywhere: it cannot paint blotches", steep < 12, f"(steepest {steep:.1f}x)")
     t = np.clip(grades["warmer"](room.astype(np.float64)), 0, 1).astype(np.float32)
     r = match_shots(t, room, size=33)
