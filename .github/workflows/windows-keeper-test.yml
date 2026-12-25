@@ -46,6 +46,11 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_user_test.ps1
 
+      - name: The updater, for real in a sandbox
+        if: always()
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe -W ignore -c "from tests import run_tests as t; t.test_windows_update_log(); t.test_names(); t.test_windows_desktop_user(); raise SystemExit(len(t.FAILS))"
+
       - name: A match, stage by stage
         if: always()
         shell: pwsh

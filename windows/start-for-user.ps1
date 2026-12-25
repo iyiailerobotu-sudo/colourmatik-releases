@@ -17,12 +17,25 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $Here "desktop-user.ps1")
 $user = Get-DesktopUser
 $task = "colourMatik engine start"
+$Root = Split-Path -Parent $Here
+# Installed before 2.0.1 with another administrator's password, the program sits in
+# THAT account's folder, which this user cannot even open: an update moves it to
+# them, then the keeper starts from there.
+if (-not $user.IsMe -and -not $env:COLOURMATIK_MOVED -and -not (Test-Path (Join-Path $Root ".git")) -and
+    -not $Root.StartsWith($user.Profile + "\", "OrdinalIgnoreCase")) {
+    $env:COLOURMATIK_MOVED = "1"
+    foreach ($phase in @("code", "engine", "autostart")) {
+        powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here "install-windows.ps1") -Phase $phase
+        if ($LASTEXITCODE -ne 0) { exit 2 }
+    }
+    exit 0
+}
 function Keepers { @(Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" | Where-Object { $_.CommandLine -match "engine-hidden" -and $_.CommandLine -match "/asuser" } | ForEach-Object { $_.ProcessId }) }
 $started = $false
 try {
     $before = Keepers
     $act = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\wscript.exe") `
-        -Argument ('"' + (Join-Path $Here "engine-hidden.vbs") + '" /handover') -WorkingDirectory (Split-Path -Parent $Here)
+        -Argument ('"' + (Join-Path $Here "engine-hidden.vbs") + '" /handover') -WorkingDirectory $Root
     $who = New-ScheduledTaskPrincipal -UserId $user.Sid -LogonType Interactive -RunLevel Limited
     # A task's defaults are wrong for an engine: not on battery, stopped after
     # three days, and at below-normal priority.

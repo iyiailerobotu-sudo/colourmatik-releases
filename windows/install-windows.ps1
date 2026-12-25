@@ -57,8 +57,9 @@ function Phase-Code {
         # it again).
         if (Test-Path $rtSrc) { Stop-Engine }
         # Over the previous version, in place: .venv and slot files are
-        # not part of the program and are left alone.
-        Get-ChildItem $Root -Force | Where-Object { $_.Name -ne "runtime" } |
+        # not part of the program and are left alone. (An install being moved to
+        # its user has them in the source folder: start-for-user.ps1.)
+        Get-ChildItem $Root -Force | Where-Object { $_.Name -notlike "runtime*" -and $_.Name -notlike ".venv*" } |
             ForEach-Object { Copy-Item $_.FullName $InstallDir -Recurse -Force }
         # The bundled runtime only when it changed (about 280 MB).
         if (Test-Path (Join-Path $rtSrc "python.exe")) {
@@ -110,20 +111,40 @@ function Phase-Effect {
     }
 }
 
+# A shortcut to the keeper. WScript.Shell writes one in the Windows code page: for
+# a user folder with a letter outside it (a Turkish name on an English Windows) it threw,
+# and the engine was not even started. Explorer's own link object is Unicode; it
+# needs a link to begin with, made under a plain name and copied into place.
+function Save-EngineLink([string]$dir) {
+    $tmp = Join-Path $env:SystemRoot "Temp\colourMatik-engine.lnk"
+    try {
+        $w = (New-Object -ComObject WScript.Shell).CreateShortcut($tmp)
+        $w.TargetPath = Join-Path $env:SystemRoot "System32\wscript.exe"; $w.Save()
+        $l = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $tmp)).ParseName((Split-Path $tmp -Leaf)).GetLink
+        $l.Path = Join-Path $InstallDir "windows\engine-hidden.vbs"
+        $l.WorkingDirectory = $InstallDir
+        $l.Description = "Start the colourMatik engine"
+        $l.Save()
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Copy-Item -LiteralPath $tmp (Join-Path $dir "colourMatik Engine.lnk") -Force
+    } catch { Write-Warning "Could not write the engine's shortcut in $dir ($_)." }
+    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+}
+
 function Phase-Autostart {
     Write-Host "==> Making the engine start automatically at login..."
-    $Ws = New-Object -ComObject WScript.Shell
-    $Lnk = $Ws.CreateShortcut((Join-Path $User.Startup "colourMatik Engine.lnk"))
-    $Lnk.TargetPath = Join-Path $InstallDir "windows\engine-hidden.vbs"
-    $Lnk.WorkingDirectory = $InstallDir
-    $Lnk.Save()
+    Save-EngineLink $User.Startup
     # ...and in the Start menu, to start it by hand: Premiere's panel cannot start
     # programs on Windows, so its "Start engine" points here.
-    $Menu = $Ws.CreateShortcut((Join-Path $User.Programs "colourMatik Engine.lnk"))
-    $Menu.TargetPath = Join-Path $InstallDir "windows\engine-hidden.vbs"
-    $Menu.WorkingDirectory = $InstallDir
-    $Menu.Description = "Start the colourMatik engine"
-    $Menu.Save()
+    Save-EngineLink $User.Programs
+    # Before 2.0.1 these went to the administrator who typed the password: there,
+    # their next login would start an old engine on the port this one needs. Left
+    # alone when that administrator edits too.
+    if (-not $User.IsMe -and -not (Test-Path (Join-Path $AdminAppData "Adobe\Premiere Pro")) -and -not (Test-Path (Join-Path $AdminAppData "Adobe\After Effects"))) {
+        foreach ($d in @("Startup", "Programs")) {
+            Remove-Item (Join-Path ([Environment]::GetFolderPath($d)) "colourMatik Engine.lnk") -Force -ErrorAction SilentlyContinue
+        }
+    }
     # start it now, silently
     # An old engine process holding port 8765 silently kills every newer one at
     # bind - a machine can look "fully installed" while an ancient engine keeps

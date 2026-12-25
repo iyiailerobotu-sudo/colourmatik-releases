@@ -7,9 +7,9 @@ if errorlevel 1 if not "%~2"=="/elevated" (
   echo ==^> Requesting administrator rights...
   set "CMKF=%~f0"
   if "%~1"=="/silent" (
-    powershell -NoProfile -Command "Start-Process -FilePath $env:CMKF -ArgumentList '/silent','/elevated' -Verb RunAs -WindowStyle Hidden"
+    powershell -NoProfile -Command "Start-Process cmd ('/s /c {0}{0}{1}{0} /silent /elevated{0}' -f [char]34,$env:CMKF) -Verb RunAs -WindowStyle Hidden"
   ) else (
-    powershell -NoProfile -Command "Start-Process -FilePath $env:CMKF -Verb RunAs"
+    powershell -NoProfile -Command "Start-Process cmd ('/s /c {0}{0}{1}{0}{0}' -f [char]34,$env:CMKF) -Verb RunAs"
   )
   if errorlevel 1 goto :no_admin
   exit /b
@@ -63,7 +63,7 @@ rem   panel watches update_progress and whose keeper reads keeper.stop.
 rem - Re-exec from a copy: the download overwrites this very file, and cmd.exe
 rem   keeps reading the script by BYTE OFFSET.
 rem - Self-elevation (the panel agent and the effect in Program Files need
-rem   admin; CMKF carries the path, which may hold an apostrophe): without
+rem   admin; CMKF and cmd's own quotes carry a path with ' or & in it): without
 rem   admin the panel and effect steps quietly fell
 rem   over and the machine looked like it "never got the update". A declined
 rem   admin prompt ends at :no_admin, at the bottom of this file.

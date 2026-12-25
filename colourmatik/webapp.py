@@ -537,6 +537,8 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
                               "Move the playhead to a clear frame and pick the clip again for a better match.")
         if res.info.get("confidence") == "high":
             res.info["confidence"] = "medium"
+    if not _effect_can_read(os.environ.get("APPDATA", "")):
+        res.info["notice"] = _UNREADABLE
 
     _set_progress(job_id, 0.84, "Baking the LUT")
     cube = None
@@ -1012,6 +1014,24 @@ def group_shots(req: GroupShotsReq):
         return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
 
 
+_UNREADABLE = ("Your Windows user name has a letter the effect cannot read, so this match will not show on the clip. "
+               "Fix it once: Windows Settings > Time & language > Language & region > Administrative language settings > "
+               "Change system locale, pick the language of your name, then restart.")
+
+
+def _effect_can_read(folder: str) -> bool:
+    """The native effect opens its looks through the Windows code page: a user
+    folder with a letter outside it (C:/Users/Şevki on an English system) leaves
+    every clip ungraded, silently. The panel must say so."""
+    if os.name != "nt":
+        return True
+    try:
+        folder.encode("mbcs", "strict")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def _supervised() -> bool:
     """Will something start this engine again if it exits? launchd sets
     XPC_SERVICE_NAME to the job's label; the Windows keeper (engine-hidden.vbs)
@@ -1408,8 +1428,10 @@ def update_now():
             # with no window; the steps share it and inherit the log. The
             # updater still outlives this engine: it is not tied to its parent's
             # life, and killing the engine leaves the updater's console alone.
+            # /s and the outer quotes: without them cmd drops the quotes around a
+            # path with & or ( ) in it (C:\Users\Tom & Ann).
             with open(log, "ab") as lf:
-                subprocess.Popen(["cmd", "/c", str(upd), "/silent"], cwd=str(root),
+                subprocess.Popen(f'cmd /s /c ""{upd}" /silent"', cwd=str(root),
                                  stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
                                  creationflags=(0x08000000 | 0x00000200))
             #                CREATE_NO_WINDOW | NEW_PROCESS_GROUP

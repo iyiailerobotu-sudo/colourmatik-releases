@@ -39,8 +39,9 @@ if (Test-Path $rtPy) {
     $ready = $false
     if ($want -eq $have -and (Test-Path $venvPy)) { $ready = Invoke-Py $venvPy $imports }
     if ($ready) { Write-Host "==> Engine environment ready (bundled runtime $want)."; Warm-Up $venvPy; return }
+    # (this folder's engine: another user of the PC may be running their own)
     $running = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-                 Where-Object { $_.CommandLine -match "colourmatik.webapp" }).Count -gt 0
+                 Where-Object { $_.CommandLine -match "colourmatik.webapp" -and "$($_.ExecutablePath)".StartsWith("$Root\", "OrdinalIgnoreCase") }).Count -gt 0
     if ($running -and $have) {
         Write-Host "==> The engine is running on the bundled runtime; its environment moves when it restarts."
         return

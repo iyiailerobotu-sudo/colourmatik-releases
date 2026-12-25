@@ -50,6 +50,11 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_setup_test.ps1 -Setup windows\setup\colourMatik-windows-setup.exe -Old184 "$env:TEMP\old184"
           exit $LASTEXITCODE
 
+      - name: The same install, approved by another administrator
+        if: ${{ always() && inputs.test_install }}
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_user_test.ps1 -Setup windows\setup\colourMatik-windows-setup.exe
+
       - name: Engine log
         if: ${{ always() && inputs.test_install }}
         shell: pwsh

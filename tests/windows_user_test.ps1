@@ -37,6 +37,9 @@ $inst = Join-Path $env:USERPROFILE "colourMatik"
 $data = Join-Path $env:APPDATA "colourMatik"
 $stage = "C:\cmkstage"
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
+icacls $stage /grant "*S-1-5-32-545:(OI)(CI)M" /Q | Out-Null        # both accounts write here
+if (Answers) { throw "an engine already answers on 127.0.0.1:8765" }
+if (Test-Path $inst) { Remove-Item $inst -Recurse -Force }           # what an earlier test left
 if ($Setup) { Copy-Item $Setup "$stage\setup.exe" }
 else {
     git -C $repo -c core.autocrlf=true archive --format=zip -o "$stage\src.zip" HEAD
@@ -49,20 +52,25 @@ $pw = ConvertTo-SecureString ("Cm7!" + [guid]::NewGuid().ToString("N")) -AsPlain
 New-LocalUser $adm -Password $pw | Out-Null
 Add-LocalGroupMember -Group "Administrators" -Member $adm
 $cred = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$adm", $pw)
+# (this machine's prompt is answered by itself: that is the "Yes" of the test)
+$pol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+Set-ItemProperty $pol ConsentPromptBehaviorAdmin 0; Set-ItemProperty $pol PromptOnSecureDesktop 0
 function AsAdmin([string]$body) {
-    $f = "$stage\as-admin.ps1"
     @'
 $h = [Environment]::GetFolderPath("UserProfile")
 $env:USERPROFILE = $h; $env:APPDATA = "$h\AppData\Roaming"; $env:LOCALAPPDATA = "$h\AppData\Local"; $env:TEMP = "$h\AppData\Local\Temp"; $env:TMP = $env:TEMP; $env:USERNAME = "cmkadmin"
 New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 "as $(whoami), admin $admin, home $h, session $((Get-Process -Id $PID).SessionId), sees Q: $(Test-Path Q:\)"
-'@ + "`r`n" + $body | Set-Content $f -Encoding ascii
-    $p = Start-Process powershell -Credential $cred -LoadUserProfile -WorkingDirectory "C:\" -PassThru -RedirectStandardOutput "$stage\out.txt" -RedirectStandardError "$stage\err.txt" `
-        -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $f
-    $null = $p.Handle
-    if (-not $p.WaitForExit(420000)) { Write-Host "    (still running after 7 minutes)"; Stop-Process -Id $p.Id -Force }
-    $out = @(Get-Content "$stage\out.txt", "$stage\err.txt" -ErrorAction SilentlyContinue)
+'@ + "`r`n" + $body + "`r`n" + 'Set-Content C:\cmkstage\done.txt "x"' | Set-Content "$stage\as-admin.ps1" -Encoding ascii
+    'Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"& C:\cmkstage\as-admin.ps1 *> C:\cmkstage\out.txt`""' |
+        Set-Content "$stage\elevate.ps1" -Encoding ascii
+    Remove-Item "$stage\done.txt", "$stage\out.txt", "$stage\err.txt" -Force -ErrorAction SilentlyContinue
+    Start-Process powershell -Credential $cred -LoadUserProfile -WorkingDirectory "C:\" -RedirectStandardError "$stage\err.txt" `
+        -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$stage\elevate.ps1"
+    for ($i = 0; $i -lt 300 -and -not (Test-Path "$stage\done.txt"); $i++) { Start-Sleep 1 }
+    if (-not (Test-Path "$stage\done.txt")) { Write-Host "    (not finished after 5 minutes)" }
+    $out = @(Get-Content "$stage\out.txt", "$stage\err.txt" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
     $out | ForEach-Object { Write-Host "    | $_" }
     return ($out -join "`n")
 }
@@ -112,7 +120,7 @@ else {
     Copy-Item (Join-Path $repo ".venv") $inst -Recurse -Force
     $out += AsAdmin "$run autostart"
 }
-Check "the administrator's own drives are other ones (the test means something)" ($out -match "sees Q: False") 
+Check "the administrator is one, and their drives are other ones (the test means something)" ($out -match "admin True" -and $out -match "sees Q: False")
 Check "the program is in the person's folder, not the administrator's" ((Test-Path "$inst\version.json") -and -not (Test-Path "$there\colourMatik"))
 $lnk = "Microsoft\Windows\Start Menu\Programs\Startup\colourMatik Engine.lnk"
 Check "so is its autostart" ((Test-Path "$here\AppData\Roaming\$lnk") -and -not (Test-Path "$there\AppData\Roaming\$lnk"))
@@ -131,16 +139,48 @@ Write-Host "=== the same administrator approves an update ==="
 # the download is tested elsewhere (tests\windows_setup_test.ps1): here it brings nothing
 $fetch = Join-Path $inst "windows\fetch-latest.ps1"; $keep = Get-Content $fetch -Raw
 Set-Content $fetch 'param([string]$Dest) Write-Host "stub: nothing newer"' -Encoding ascii
-$old = @(Engines)[0].ProcessId
+$old = @(Engines | Select-Object -First 1).ProcessId
 Set-Content (Join-Path $data "update_progress") "2|Starting the update" -Encoding ascii -NoNewline
 $null = AsAdmin "cmd /c `"$inst\windows\update-windows.cmd`" /silent /elevated"
 $prog = Get-Content (Join-Path $data "update_progress") -Raw
 Check "the person's panel sees the update finish" ($prog -match "^100\|") "($prog)"
 Check "nothing of it went to the administrator's folders" (-not (Test-Path "$there\AppData\Roaming\colourMatik"))
 Everything "after the update:"
-Check "it is a new engine" (@(Engines)[0].ProcessId -ne $old)
+Check "it is a new engine" (@(Engines | Select-Object -First 1).ProcessId -ne $old)
 Get-Content (Join-Path $data "update.log") -Tail 40 | ForEach-Object { Write-Host "    log: $_" }
 Set-Content $fetch $keep -NoNewline
+
+if ($Setup) {
+    # installed before 2.0.1, the program sits in the administrator's own folder;
+    # any updater ends by starting the keeper there
+    Write-Host "=== an older install in the administrator's folder moves to its user ==="
+    New-Item -ItemType File -Force -Path (Join-Path $data "keeper.stop") | Out-Null
+    Engines | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep 5
+    Move-Item $inst "$stage\old"
+    Remove-Item "$here\AppData\Roaming\$lnk" -Force
+    $null = AsAdmin @'
+Copy-Item C:\cmkstage\old "$h\colourMatik" -Recurse
+$s = [Environment]::GetFolderPath("Startup"); New-Item -ItemType Directory -Force $s | Out-Null
+Set-Content (Join-Path $s "colourMatik Engine.lnk") "x"
+Start-Process wscript ('"' + "$h\colourMatik\windows\engine-hidden.vbs" + '"') -Wait
+'@
+    Check "the program and its autostart are the person's now" ((Test-Path "$inst\version.json") -and (Test-Path "$here\AppData\Roaming\$lnk"))
+    Check "the administrator's login starts no old engine" (-not (Test-Path "$there\AppData\Roaming\$lnk"))
+    Everything "after the move:"
+}
+
+Write-Host "=== a shortcut for a user name outside the code page ==="
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo "windows\install-windows.ps1"), [ref]$null, [ref]$null)
+Invoke-Expression ($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Save-EngineLink" }, $true).Extent.Text)
+$name = [string][char]0x15E + "evki " + [char]0x11F + [char]0x131 + [char]0x416
+$InstallDir = "C:\cmkstage\$name\colourMatik"
+New-Item -ItemType Directory -Force -Path "$InstallDir\windows" | Out-Null
+Set-Content -LiteralPath "$InstallDir\windows\engine-hidden.vbs" "WScript.Quit"
+Save-EngineLink "C:\cmkstage\$name\Startup"
+$f = (New-Object -ComObject Shell.Application).NameSpace("C:\cmkstage\$name\Startup")
+$got = if ($f) { $i = $f.ParseName("colourMatik Engine.lnk"); if ($i) { $i.GetLink.Path } }
+Check "it is written and points at the keeper" ($got -eq "$InstallDir\windows\engine-hidden.vbs") "($(if ($got) { $got.Length }) characters)"
 
 Write-Host "=== the diagnosis script ==="
 $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"

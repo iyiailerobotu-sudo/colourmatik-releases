@@ -972,13 +972,14 @@ def test_windows_desktop_user():
     profile and was gone after a restart, and an engine started from the admin
     side never saw the user's network drives. tests/windows_user_test.ps1 does it
     for real with two accounts; these guard what every step depends on."""
+    import os
     print("\n=== 12b. Windows: everything lands with the person at the desktop ===")
     root = Path(__file__).resolve().parents[1]
     rd = lambda p: (root / p).read_text(encoding="utf-8")
     for f in ("install-windows", "install-panel", "install-effect", "start-for-user"):
         t = rd(f"windows/{f}.ps1")
         check(f"{f}.ps1 asks who the person at the desktop is", 'desktop-user.ps1")' in t and "Get-DesktopUser" in t)
-        check(f"{f}.ps1 guesses no profile folder", '"Users"' not in t and "HKCU" not in t and 'GetFolderPath("Startup")' not in t)
+        check(f"{f}.ps1 guesses no profile folder", '"Users"' not in t and "HKCU" not in t and 'GetFolderPath("' not in t)
     vbs, st, up = rd("windows/engine-hidden.vbs"), rd("windows/start-for-user.ps1"), rd("windows/update-windows.cmd")
     check("a keeper with admin rights hands over before it takes the lock, and never hands over twice",
           vbs.index('If how <> "/asuser" Then') < vbs.index('start-for-user.ps1"""') < vbs.index("OpenTextFile(lockPath")
@@ -987,6 +988,10 @@ def test_windows_desktop_user():
           all(x in st for x in ("-AllowStartIfOnBatteries", "-DontStopIfGoingOnBatteries", "-ExecutionTimeLimit ([TimeSpan]::Zero)", "-Priority 4")))
     check("an update approved by another administrator writes where the panel looks",
           up.index('set "APPDATA=%%~fi') < up.index('set "CMKPROG=%APPDATA%'))
+    check("an install in the administrator's folder is moved to its user once, never in a loop",
+          st.index("-not $env:COLOURMATIK_MOVED") < st.index('$env:COLOURMATIK_MOVED = "1"') < st.index("install-windows.ps1") < st.index("Register-ScheduledTask"))
+    from colourmatik import webapp as W
+    check("a user folder the effect can read brings no warning", W._effect_can_read("C:\\\\Users\\\\Tom & Ann" if os.name == "nt" else "/Users/Şevki"))
     odd = [p.name for p in sorted((root / "windows").iterdir()) if p.suffix in (".ps1", ".cmd", ".vbs") and not p.read_bytes().isascii()]
     check("every Windows script is plain ASCII (PowerShell 5.1 reads them as ANSI)", not odd, f"({odd})")
 
@@ -1019,7 +1024,7 @@ def test_windows_update_log():
         check(f"update-windows.cmd ({form[eol]}): every old in-place resume point is in the landing strip",
               all(start <= o < end for o in offsets), f"(strip [{start}, {end}), resume points {offsets})")
     check("the elevated copy is told /elevated and never asks for elevation again",
-          b"'/silent','/elevated' -Verb RunAs" in text and b'if errorlevel 1 if not "%~2"=="/elevated" (' in text)
+          b" /silent /elevated{0}' -f [char]34,$env:CMKF) -Verb RunAs" in text and b'if errorlevel 1 if not "%~2"=="/elevated" (' in text)
     check("a failed elevation request (a declined admin prompt) goes to :no_admin, never on to the update",
           b"  if errorlevel 1 goto :no_admin\n  exit /b\n)\n" in text and b"\n:no_admin\n" in text)
     if os.name != "nt":
@@ -1049,7 +1054,7 @@ def test_windows_update_log():
     # inherited. Never stops a real engine, never asks for admin (no UAC prompt
     # in a test run), never writes the real %APPDATA%.
     from colourmatik import webapp as W
-    sb = Path(tempfile.mkdtemp(prefix="cmk-upd-test-"))
+    sb = Path(tempfile.mkdtemp(prefix="cmk & (upd) test-"))      # as in C:\\Users\\Tom & Ann (work)
     win, data_dir = sb / "app" / "windows", sb / "appdata" / "colourMatik"
     win.mkdir(parents=True); data_dir.mkdir(parents=True); (sb / "temp").mkdir()
     script, kill, admin = text.replace(b"\n", b"\r\n"), b"'colourmatik.webapp'", b"net session >nul 2>&1"
@@ -1096,7 +1101,9 @@ def test_windows_update_log():
     def popen(args, **kw):          # the engine's own launch, pointed at the sandbox
         launched.update(kw)
         starts.append(args)
-        return saved_popen([args[0], args[1], str(win / "update-windows.cmd"), *args[3:]], **{**kw, "cwd": str(sb / "app")})
+        real = str(root / "windows" / "update-windows.cmd")
+        assert real in args, args
+        return saved_popen(args.replace(real, str(win / "update-windows.cmd")), **{**kw, "cwd": str(sb / "app")})
     try:
         for k in [k for k in os.environ if k.upper().startswith("CMK")]:
             del os.environ[k]
@@ -1126,7 +1133,7 @@ def test_windows_update_log():
         prog.write_text("2|Starting the update")
         hold = open(log, "ab")
         subprocess.run(["powershell", "-NoProfile", "-Command",
-                        "Start-Process -FilePath '%s' -ArgumentList '/silent','/elevated' -WindowStyle Hidden"
+                        "Start-Process cmd ('/s /c {0}{0}%s{0} /silent /elevated{0}' -f [char]34) -WindowStyle Hidden"
                         % (win / "update-windows.cmd")], check=True)
         time.sleep(2.0)
         held = log.read_text(errors="replace")

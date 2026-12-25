@@ -21,7 +21,13 @@ def _detector():
     import cv2
     d = getattr(_tls, "det", None)
     if d is None:
-        d = cv2.FaceDetectorYN.create(str(_MODEL), "", (320, 320), 0.75, 0.3, 50)
+        # From memory: on Windows OpenCV cannot open a path with a letter outside
+        # plain ASCII, and the model sits in the user's own folder (C:\Users\Şevki).
+        model = np.frombuffer(_MODEL.read_bytes(), np.uint8)
+        try:
+            d = cv2.FaceDetectorYN.create("onnx", model, np.zeros(0, np.uint8), (320, 320), 0.75, 0.3, 50)
+        except (TypeError, cv2.error):                  # an OpenCV that only takes a path
+            d = cv2.FaceDetectorYN.create(str(_MODEL), "", (320, 320), 0.75, 0.3, 50)
         _tls.det = d
     return d
 

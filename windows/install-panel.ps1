@@ -200,19 +200,14 @@ function Invoke-Upia {
 # owned by BUILTIN\Administrators. UPIA validates folder OWNERSHIP
 # (createDirectoriesWithOwnership) and refuses every install with -198 until
 # the folders belong to the user again. Hand them back before calling it.
-if ($IsElevated) {
+function Return-Ownership {
+    if (-not $IsElevated) { return }
     foreach ($own in @("Adobe\UXP", "Adobe\UPI")) {
         $p = Join-Path $User.AppData $own
-        if (-not (Test-Path $p)) { continue }
-        try {
-            $cur = (Get-Acl $p).GetOwner([Security.Principal.SecurityIdentifier]).Value
-            if ($cur -ne $User.Sid) {
-                icacls $p /setowner ("*" + $User.Sid) /T /C /Q 2>&1 | Out-Null
-                Write-Host ("    returned ownership of " + $p + " to " + $User.Name)
-            }
-        } catch {}
+        if (Test-Path $p) { try { icacls $p /setowner ("*" + $User.Sid) /T /C /Q 2>&1 | Out-Null } catch {} }
     }
 }
+Return-Ownership
 
 $installed = $false
 $agentOk = $false
@@ -360,6 +355,8 @@ try {
     [IO.File]::WriteAllText($regFile2, ($j2 | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
     Write-Host ("    registered -> " + $entry.path)
 } catch { Write-Warning ("Could not write the UXP registry (" + $_.Exception.Message + ").") }
+
+Return-Ownership      # ...and of what this script itself has just written there
 
 Write-Host ""
 if ($agentOk) {
