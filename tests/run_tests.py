@@ -598,7 +598,7 @@ def test_bundled_runtime():
     inst = rd("mac/app/install-mac.sh")
     check("the Mac installer unpacks runtime.zip on Apple Silicon and skips the Python download",
           '[ "$(/usr/bin/uname -m)" = "arm64" ]' in inst and inst.index('if [ -n "$USE_RT" ]; then')
-          < inst.index('elif ! have_py; then'))
+          < inst.index('if [ -z "$USE_RT" ] && ! have_py; then'))
     upd = rd("update.command")
     check("the Mac updater swaps the runtime in only when its RUNTIME_ID changed",
           '[ "$NEW_RT" != "$OLD_RT" ]' in upd and upd.index('mv "$DIR/runtime" "$DIR/runtime.old"')
@@ -612,11 +612,40 @@ def test_bundled_runtime():
     iw = rd("windows/install-windows.ps1")
     check("Setup skips winget when it carries the runtime, and stops the engine before replacing it",
           iw.index('runtime\\python.exe")) {') < iw.index("winget install") and
-          iw.index("if (Test-Path $rtSrc) { Stop-Engine }") < iw.index("Copy-Item $rtSrc $rtDst"))
+          iw.index("if (Test-Path $rtSrc) { Stop-Engine }") < iw.index('Copy-Item $rtSrc "$rtDst.new"'))
     check("setup warms the engine up under the installer's bar (the first match took 37 s, then 4)",
           sh.count("warm_up") >= 3 and ps.count("Warm-Up $") >= 3)
     check("the Mac installer keeps the match history before it replaces the program folder",
-          inst.index('cp -p "$DEST/matches.log" "$SUPPORT/matches.log"') < inst.index('/bin/rm -rf "$DEST"'))
+          inst.index('cp -p "$DEST/matches.log" "$SUPPORT/matches.log"') < inst.index('/bin/mv "$DEST" "$PREV"'))
+    check("the Mac installer finishes the new copy before it moves the old one, and can put it back",
+          inst.index('"$NEW/runtime/bin/python3" -c') < inst.index('/bin/mv "$DEST" "$PREV"')
+          < inst.index('./setup.sh" || fail') < inst.rindex('/bin/rm -rf "$PREV"') and "&& put_back" in inst)
+    sw = rd("windows/switch-runtime.ps1")
+    check("switch-runtime.ps1 moves the old runtime aside, never deletes it in place",
+          sw.index('Rename-Item "runtime" "runtime.old"') < sw.index('Rename-Item $new "runtime"')
+          and 'Remove-Item "runtime" ' not in sw)
+    for u in ("uninstall.command", "windows/uninstall-windows.cmd"):
+        t = rd(u)
+        check(f"{u} keeps the looks saved projects point at", "slot_*.cube" in t and "library" in t
+              and 'rm -rf "$HOME/Library/Application Support/colourMatik"' not in t
+              and 'rmdir /s /q "%APPDATA%\\colourMatik"' not in t)
+    # Apple's "python3" on a Mac without the developer tools only opens a dialog:
+    # 2.0.0 nearly shipped an installer that said "done" and left Premiere empty.
+    if sys.platform == "darwin":
+        import os, shutil, subprocess, tempfile, json as _json
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "bin").mkdir(); (td / "home").mkdir()
+            fake = td / "bin/python3"; fake.write_text("#!/bin/sh\nexit 1\n"); fake.chmod(0o755)
+            prog = td / "colourMatik"; (prog / ".venv/bin").mkdir(parents=True)
+            shutil.copy(root / "install-panel.sh", prog); shutil.copytree(root / "colourmatik-uxp", prog / "colourmatik-uxp")
+            (prog / ".venv/bin/python").symlink_to(sys.executable)
+            r = subprocess.run(["/bin/bash", str(prog / "install-panel.sh")], capture_output=True, text=True,
+                               env={"HOME": str(td / "home"), "PATH": f"{td / 'bin'}:/usr/bin:/bin"})
+            reg = td / "home/Library/Application Support/Adobe/UXP/PluginsInfo/v1/premierepro.json"
+            ids = [p["pluginId"] for p in _json.loads(reg.read_text())["plugins"]] if reg.exists() else []
+            check("the panel installs on a Mac without Apple's developer tools",
+                  r.returncode == 0 and ids == ["com.colourmatik.panel"], f"(exit {r.returncode}, {ids}, {r.stderr[-80:]})")
     ba = rd("mac/app/build-app.sh")
     check("the Mac installer build bundles runtime.zip next to payload.zip",
           'build-runtime.sh" "$BUILD" "$MODE"' in ba and "Resources/runtime.zip" in ba)
