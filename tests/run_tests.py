@@ -981,7 +981,7 @@ def test_windows_desktop_user():
         check(f"{f}.ps1 guesses no profile folder", '"Users"' not in t and "HKCU" not in t and 'GetFolderPath("Startup")' not in t)
     vbs, st, up = rd("windows/engine-hidden.vbs"), rd("windows/start-for-user.ps1"), rd("windows/update-windows.cmd")
     check("a keeper with admin rights hands over before it takes the lock, and never hands over twice",
-          vbs.index('If how <> "/asuser" Then') < vbs.index("start-for-user.ps1") < vbs.index("OpenTextFile(lockPath")
+          vbs.index('If how <> "/asuser" Then') < vbs.index('start-for-user.ps1"""') < vbs.index("OpenTextFile(lockPath")
           and '/handover' in st and "-RunLevel Limited" in st)
     check("the task that starts it runs on battery, without a time limit, at normal priority",
           all(x in st for x in ("-AllowStartIfOnBatteries", "-DontStopIfGoingOnBatteries", "-ExecutionTimeLimit ([TimeSpan]::Zero)", "-Priority 4")))
