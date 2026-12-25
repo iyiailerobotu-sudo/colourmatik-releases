@@ -103,7 +103,7 @@ def _set_progress(job_id, pct, msg):
         while len(_PROGRESS) > 64:                 # bounded; old jobs fall off
             _PROGRESS.pop(next(iter(_PROGRESS)), None)
 _LOCK = threading.Lock()     # serialize LUT-folder writes (avoid concurrent-write races)
-_MAX_CACHE = 12              # cap the in-memory caches — each job holds a LUT + frames + alt LUTs (~10MB)
+_MAX_CACHE = 8               # cap the in-memory caches — each job holds a LUT + frames + alt LUTs (~20MB)
 
 
 def _touch_job(rid: str):
@@ -579,11 +579,12 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
     def _small(img):
         from PIL import Image as _Im
         h, w = img.shape[:2]
-        tw = min(720, w); th = max(1, int(h * tw / max(w, 1)))
+        k = min(1.0, 720 / max(w, h, 1))
+        tw, th = max(1, round(w * k)), max(1, round(h * k))
         arr = _Im.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype("uint8")).resize((tw, th))
         return (np.asarray(arr, dtype=np.float32) / 255.0)
     small_src, small_ref = _small(src1), _small(ref1)
-    _remember(rid, cube, {"lut": res.lut, "tf": tf, "info": res.info,
+    _remember(rid, cube, {"lut": np.asarray(res.lut, dtype=np.float32), "tf": tf, "info": res.info,
                           "src1": small_src, "ref1": small_ref,
                           "corresponded": corresponded, "alts": res.alts,
                           "scores": res.scores, "method": res.method,
@@ -768,7 +769,7 @@ def effect_lut(req: EffectLutReq):
             alt = (j.get("alts") or {}).get(req.variant)
             if alt is None:
                 return JSONResponse({"ok": False, "error": "unknown variant"}, status_code=404)
-            lut = np.asarray(alt, dtype=np.float64)
+            lut = np.asarray(alt)
             j["lut"] = lut          # strength/wipe operations follow the chosen look
             j["chosen"] = req.variant
             j.pop("_dec", None)     # decomposition belongs to the previous look
@@ -803,7 +804,7 @@ def effect_lut(req: EffectLutReq):
             j["trims"] = t
         else:
             j["trims"] = {}
-        j["shown"] = lut
+        j["shown"] = np.asarray(lut, dtype=np.float32)
         if req.intensity != 1.0:
             lut = apply_intensity(lut, float(req.intensity))
         after = apply_lut(j["src1"], lut)
