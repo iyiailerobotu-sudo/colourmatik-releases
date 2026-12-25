@@ -26,7 +26,8 @@ from . import __version__
 import numpy as np
 from . import io as cmio
 from . import colorspace as cs
-from .match import match, format_report
+from .match import match, match_shots, format_report
+from . import scene as scene_mod
 from .lut import (write_cube, apply_lut, apply_lut_points, apply_intensity, resample_lut,
                   fit_wb_tone, decompose_residual, recompose_lut)
 from .viz import make_comparison
@@ -370,10 +371,11 @@ def _gc_slots(now: float | None = None) -> dict:
 
 
 _METHOD_LABELS = {
+    "scene": "Scene match",
     "canon": "AI grade (CanonCGT)",
     "neural": "AI scene-match",
     "idt": "distribution (IDT)",
-    "grade": "look transfer (tone + tint)",
+    "grade": "Overall look",
     "mkl": "linear (MKL)",
     "lattice": "3D lattice",
     "poly1": "linear fit", "poly2": "polynomial", "poly3": "polynomial",
@@ -415,6 +417,45 @@ def index() -> str:
     return PAGE
 
 
+def _jpeg_url(img, quality: int = 88) -> str:
+    """An encoded frame as a JPEG data URL."""
+    import io as _io
+    from PIL import Image as _Im
+    bio = _io.BytesIO()       # in memory: mkstemp leaked one fd per frame
+    _Im.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype("uint8")).save(bio, format="JPEG", quality=quality, subsampling=0)
+    return "data:image/jpeg;base64," + _b64.b64encode(bio.getvalue()).decode()
+
+
+class FrameReq(BaseModel):
+    path: str
+    at: float | None = None          # the frame under the playhead (source seconds)
+    start: float | None = None       # or the middle of the part used in the edit
+    end: float | None = None
+
+
+@app.post("/frame")
+def frame(req: FrameReq):
+    """The frame a reference / target card shows: always 16:9, so both cards
+    are the same size whatever the clips are."""
+    p = Path(req.path)
+    if not p.exists():
+        return JSONResponse({"ok": False, "error": "file not found"}, status_code=404)
+    try:
+        from PIL import Image as _Im
+        t = req.at
+        if t is None and req.start is not None and req.end is not None and req.end > req.start:
+            t = (req.start + req.end) / 2
+        a = cmio.load_any(p, t=t, frames=1, max_side=640)
+        im = _Im.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype("uint8"))
+        im.thumbnail((480, 270), _Im.LANCZOS)
+        card = _Im.new("RGB", (480, 270), (20, 20, 20))
+        card.paste(im, ((480 - im.width) // 2, (270 - im.height) // 2))
+        return {"ok": True, "img": _jpeg_url(np.asarray(card) / 255.0, 85)}
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+
+
 def _frame_is_degenerate(img: np.ndarray) -> bool:
     """True for a frame with (almost) no colour information to match: near-black
     or near-white over most of the picture, or essentially flat."""
@@ -433,7 +474,13 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
              src_range: tuple | None = None, ref_range: tuple | None = None,
              src_at: float | None = None, ref_at: float | None = None,
              job_id: str | None = None, fast: bool = False) -> dict:
-    corresponded = (mode == "same")
+    # Since 2.0 the engine decides by itself what two clips have in common
+    # (match_shots). `mode` is what older panels ask for: "Same scene" there
+    # meant "compare pixel by pixel", which people chose for two shots of one
+    # room - and got a wrecked picture. Only the fallback without the vision
+    # model still listens to it.
+    smart = scene_mod.available() and look != "classic"
+    corresponded = (mode == "same") and not smart
     # A pre-1.7 panel with "Cinematic AI" still selected sends look="ai_grade".
     # CanonCGT is opt-in now; on machines that still HAVE the old AI stack the
     # request would otherwise run it on a 7-frame stacked mosaic (the single-
@@ -504,12 +551,34 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
     # how many frames each side's stack holds (stills are never stacked): the
     # face finder looks at single frames
     _nf = lambda path, n: n if Path(path).suffix.lower() not in cmio.IMAGE_EXTS else 1
-    res = match(src, ref, corresponded=corresponded, tf=tf, look=look, quick=fast,
-                neural=False, refine=False,
-                src_frames=_nf(src_path, src_n), tgt_frames=_nf(ref_path, ref_n),
-                progress=lambda p, m: _set_progress(job_id, 0.16 + p * 0.66, m))
+    _report = lambda p, m: _set_progress(job_id, 0.16 + p * 0.66, m)
+    res = None
+    if smart:
+        try:
+            res = match_shots(src, ref, tf=tf, src_frames=_nf(src_path, src_n),
+                              tgt_frames=_nf(ref_path, ref_n), progress=_report)
+            corresponded = res.corresponded
+        except Exception:
+            # The vision model could not run on this machine: the 1.x engine
+            # still gives an answer, and the log says why.
+            traceback.print_exc()
+            _frame_notes.append("scene matching failed: " + traceback.format_exc(limit=1).strip().splitlines()[-1][:200])
+    if res is None:
+        res = match(src, ref, corresponded=corresponded, tf=tf, look="exact", quick=fast,
+                    neural=False, refine=False,
+                    src_frames=_nf(src_path, src_n), tgt_frames=_nf(ref_path, ref_n),
+                    progress=_report)
+        if look != "classic":       # never a quiet downgrade: the panel says what happened
+            res.info = {"kind": "classic", "confidence": "low",
+                        "notice": "The scene matcher could not run on this computer, so the simpler method was used. "
+                                  "Click Restart engine and match again; if this stays, click Check for updates."}
 
     res.notes.extend(_frame_notes)
+    if any("sampled across" in n for n in _frame_notes):            # the panel says so: this is not the frame the user pointed at
+        res.info["notice"] = ("The chosen frame is almost empty (black, white or flat), so other moments of the clip were used. "
+                              "Move the playhead to a clear frame and pick the clip again for a better match.")
+        if res.info.get("confidence") == "high":
+            res.info["confidence"] = "medium"
 
     _set_progress(job_id, 0.84, "Baking the LUT")
     cube = job / "colourMatik.cube"
@@ -555,8 +624,9 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
         tw = min(720, w); th = max(1, int(h * tw / max(w, 1)))
         arr = _Im.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype("uint8")).resize((tw, th))
         return (np.asarray(arr, dtype=np.float32) / 255.0)
-    _remember(rid, cube, {"lut": res.lut, "tf": tf,
-                          "src1": _small(src1), "ref1": _small(ref1),
+    small_src, small_ref = _small(src1), _small(ref1)
+    _remember(rid, cube, {"lut": res.lut, "tf": tf, "info": res.info,
+                          "src1": small_src, "ref1": small_ref,
                           "corresponded": corresponded, "alts": res.alts,
                           "scores": res.scores, "method": res.method,
                           "s_lin": res.sample_src_lin, "t_lin": res.sample_tgt_lin,
@@ -572,7 +642,7 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
                 "src_range": src_range, "ref_range": ref_range,
                 "winner": res.method, "corresponded": res.corresponded,
                 "scores": {k: round(float(v), 4) for k, v in res.scores.items()},
-                "notes": list(res.notes)})
+                "info": res.info, "notes": list(res.notes)})
     _set_progress(job_id, 1.0, "Done")
     return {
         "ok": True,
@@ -587,6 +657,12 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
         "de_after": da,
         "de_skin_after": res.de_skin_after,
         "corresponded": corresponded,
+        "info": res.info,
+        "views": None if fast else {"before": _jpeg_url(small_src), "reference": _jpeg_url(small_ref),
+                                    "after": _jpeg_url(apply_lut(small_src, res.lut)),
+                                    "ratio": round(small_src.shape[1] / small_src.shape[0], 4),
+                                    "reference_ratio": round(small_ref.shape[1] / small_ref.shape[0], 4)},
+        "looks": [{"key": k, "label": _method_label(k)} for k in res.alts],
         "cube_path": str(cube),
         "preview": preview,
         "download": f"/download/{rid}",
@@ -760,6 +836,13 @@ class EffectLutReq(BaseModel):
     wb: float = 1.0
     tone: float = 1.0
     color: float = 1.0
+    # The user's own corrections on top of the match, each -100..100:
+    # exposure, temperature, tint, contrast, saturation (scene.apply_trims).
+    trims: dict | None = None
+    # Only show it: no slot is written (the picture follows a slider being
+    # dragged; the clip gets its slot when the slider rests).
+    dry: bool = False
+    strength: float = 1.0       # what the effect's Intensity is set to, for the picture
 
 
 @app.get("/alts/{rid}")
@@ -840,14 +923,26 @@ def effect_lut(req: EffectLutReq):
                                 s_wb=float(req.wb), s_tone=float(req.tone),
                                 s_color=float(req.color),
                                 size=j["lut"].shape[0], tf=j["tf"])
+        if req.trims:
+            t = {k: float(v) for k, v in req.trims.items() if k in scene_mod.TRIMS and v is not None and np.isfinite(float(v))}
+            lut = scene_mod.trim_lut(np.asarray(lut, dtype=np.float64), t, j["tf"])
+            j["trims"] = t
+        else:
+            j["trims"] = {}
+        j["shown"] = lut
         if req.intensity != 1.0:
             lut = apply_intensity(lut, float(req.intensity))
+        after = apply_lut(j["src1"], lut)
+        if req.strength != 1.0 and np.isfinite(req.strength):
+            after = j["src1"] + (after - j["src1"]) * float(np.clip(req.strength, 0, 2))
+        if req.dry:
+            return {"ok": True, "after": _jpeg_url(after)}
         lut_fx = resample_lut(lut, _EFFECT_LUT_SIZE)
         slot = _next_slot()
         path = _SLOT_DIR / f"slot_{slot}.cube"
         write_cube(path, lut_fx, title=f"colourMatik slot {slot}")
         _record_slot(slot, req.rid, j)
-        return {"ok": True, "slot": slot, "path": str(path)}
+        return {"ok": True, "slot": slot, "path": str(path), "after": _jpeg_url(after)}
     except Exception as e:
         traceback.print_exc()
         return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
@@ -868,7 +963,7 @@ def wipe(rid: str):
         base = np.asarray(Image.fromarray(
             (np.clip(src1, 0, 1) * 255 + 0.5).astype("uint8")).resize((tw, th)),
             dtype=np.float64) / 255.0
-        after = apply_lut(base, np.asarray(j["lut"], dtype=np.float64))
+        after = apply_lut(base, np.asarray(j.get("shown", j["lut"]), dtype=np.float64))
         def _durl(img):
             import io as _io
             bio = _io.BytesIO()   # in-memory: mkstemp leaked one fd per frame
@@ -913,14 +1008,18 @@ def library_add(req: LibAddReq):
         if not src.exists():
             return JSONResponse({"ok": False, "error": "file not found"}, status_code=400)
         frame = cmio.load_any(src, t=req.t, frames=1)
-        h, w = frame.shape[:2]
-        tw = 160; th = max(1, int(h * tw / max(w, 1)))
-        thumb = Image.fromarray((np.clip(frame, 0, 1) * 255 + 0.5).astype("uint8")).resize((tw, th))
+        thumb = Image.fromarray((np.clip(frame, 0, 1) * 255 + 0.5).astype("uint8"))
+        k = max(192 / thumb.width, 108 / thumb.height)          # 16:9, cropped: one even strip
+        thumb = thumb.resize((max(192, round(thumb.width * k)), max(108, round(thumb.height * k))), Image.LANCZOS)
+        x, y = (thumb.width - 192) // 2, (thumb.height - 108) // 3
+        thumb = thumb.crop((x, y, x + 192, y + 108))
         _LIB_DIR.mkdir(parents=True, exist_ok=True)
         lid = uuid.uuid4().hex[:12]
         thumb.save(_LIB_DIR / f"{lid}.jpg", quality=85)
         items = _lib_load()
-        items.insert(0, {"id": lid, "path": str(src), "name": src.name})
+        # `at`: the frame that was saved. Without it a saved look was sampled
+        # all over its clip later, so it was never the look on the thumbnail.
+        items.insert(0, {"id": lid, "path": str(src), "name": src.name, "at": req.t})
         _lib_save(items[:60])                      # bounded gallery
         return {"ok": True, "id": lid}
     except Exception as e:
@@ -1099,7 +1198,7 @@ def report_bad(req: ReportReq):
 
         def jpg(arr, name):
             _Im.fromarray((np.clip(arr, 0, 1) * 255 + 0.5).astype("uint8")).save(d / name, quality=92)
-        lut = np.asarray(j["lut"], dtype=np.float64)
+        lut = np.asarray(j.get("shown", j["lut"]), dtype=np.float64)
         chosen = j.get("chosen") or j.get("method")
         jpg(j["ref1"], "1-reference.jpg")
         jpg(j["src1"], "2-target.jpg")
@@ -1125,7 +1224,7 @@ def report_bad(req: ReportReq):
                 "reference_at": j.get("ref_at"), "target_at": j.get("src_at"),
                 "reference_range": j.get("ref_range"), "target_range": j.get("src_range"),
                 "winner": j.get("method"), "chosen": chosen, "draft": j.get("draft"),
-                "scores": j.get("scores"), "judge": j.get("judge"), "notes": j.get("notes")}
+                "scores": j.get("scores"), "judge": j.get("judge"), "info": j.get("info"), "trims": j.get("trims"), "notes": j.get("notes")}
         (d / "report.json").write_text(json.dumps(info, indent=2, ensure_ascii=False, default=float),
                                        encoding="utf-8")
         _log_match({"report": str(d), "rid": req.rid, "note": req.note})
@@ -1478,7 +1577,7 @@ display:inline-block;vertical-align:-4px;margin-right:8px;animation:s .7s linear
 @keyframes s{to{transform:rotate(360deg)}}
 </style></head><body><div class="wrap">
 <h1><b>colour</b>Matik</h1>
-<p class="sub">Match your source clip's colours to a reference. Measured accuracy (ΔE00), fully on your machine.</p>
+<p class="sub">Give a clip the colours of a reference. Everything stays on this computer.</p>
 <div class="grid">
   <div><span class="tag">REFERENCE — THE LOOK TO COPY</span>
     <div class="drop" id="dropRef"><div class="t">Reference clip</div>
@@ -1489,12 +1588,7 @@ display:inline-block;vertical-align:-4px;margin-right:8px;animation:s .7s linear
     <div class="h">The clip we recolour</div><div class="f" id="fSrc"></div>
     <input type="file" id="inSrc" accept="video/*,image/*" class="hidden"></div></div>
 </div>
-<div class="opts">
-  <span style="color:var(--mut)">These two clips are:</span>
-  <label><input type="radio" name="mode" value="different" checked>Different scene</label>
-  <label><input type="radio" name="mode" value="same">Same scene (aligned)</label>
-</div>
-<button class="go" id="go" disabled>Match Colours</button>
+<button class="go" id="go" style="margin-top:22px" disabled>Match Colours</button>
 <div class="card hidden" id="result"></div>
 <div style="margin-top:28px;text-align:center;color:var(--mut);font-size:12px;border-top:1px solid var(--line);padding-top:16px">
   by <b style="color:var(--fg)">Sevki Bugra Ozbek</b> · <a href="https://catheadai.com" style="color:var(--acc);text-decoration:none">catheadai.com</a>
@@ -1515,7 +1609,7 @@ $('#go').onclick=async()=>{
  const btn=$('#go');btn.disabled=true;btn.innerHTML='<span class=spin></span>Matching…';
  const r=$('#result');r.classList.remove('hidden');r.innerHTML='<p class=note>Extracting frames, choosing the best method…</p>';
  const fd=new FormData();fd.append('reference',fRef);fd.append('source',fSrc);
- fd.append('mode',document.querySelector('input[name=mode]:checked').value);
+ fd.append('mode','auto');
  try{const res=await fetch('/match',{method:'POST',body:fd});const j=await res.json();
   if(!j.ok){r.innerHTML='<p class=note style="color:#ff6b6b">Error: '+j.error+'</p>';}
   else{render(j);}
@@ -1527,9 +1621,9 @@ function render(j){const v=x=>x==null?'—':x.toFixed(2);
  let stats=j.de_after!=null?`
    <div class="stat"><div class="n">${v(j.de_before)}</div><div class="l">BEFORE ΔE00</div></div>
    <div class="stat ${acc}"><div class="n">${v(j.de_after)}</div><div class="l">AFTER ΔE00 ${j.de_after<2?'(imperceptible)':''}</div></div>`
-   :`<div class="stat"><div class="l">Distribution matched (method: ${j.method}). Cross-scene pixel-ΔE isn't defined — judge by the preview.</div></div>`;
+   :`<div class="stat"><div class="n">${({high:'Strong match',medium:'Good match',low:'Check this one'})[(j.info||{}).confidence]||'Matched'}</div><div class="l">REFERENCE, BEFORE AND AFTER BELOW</div></div>`;
  $('#result').innerHTML=`
-   <div class="row">${stats}<div class="stat"><div class="n">${j.method}</div><div class="l">METHOD</div></div></div>
+   <div class="row">${stats}<div class="stat"><div class="n">${j.method_label}</div><div class="l">METHOD</div></div></div>
    <img class="prev" src="${j.preview}">
    <p class="note"><b>Next steps:</b><br>1) Download the <b>.cube</b> below.<br>
    2) In Premiere select your source clip → <b>Lumetri Color ▸ Basic Correction ▸ Input LUT ▸ Browse…</b> → pick this .cube.<br>

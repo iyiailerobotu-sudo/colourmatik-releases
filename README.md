@@ -6,35 +6,36 @@ colourMatik recolours a **target** clip so its look matches a **reference** clip
 result as a real, named **`colourMatik`** effect inside Premiere Pro / After Effects — with a
 built-in **Intensity** slider. Nothing is uploaded; every frame stays on your computer.
 
-It does the job of aescripts' *AI Color Match*, with two things it doesn't have: **measurable
-colour accuracy** (ΔE00) and a choice between a precise **classical** match and a learned
-**cinematic AI** grade — the engine measures both and keeps whichever is best.
+It recognises what is in both shots - the same wall, face, jacket, lamp - and gives those things the
+same colour. The result is a smooth grade (exposure, white balance, black level, contrast,
+saturation), so it cannot tear or blotch the picture.
 
 > by **Sevki Bugra Ozbek** · [catheadai.com](https://catheadai.com)
 
 ---
 
-## Two match types
+## How it matches
 
-| Mode | What it does | Best for |
-|------|--------------|----------|
-| **Accurate** | Classical colour science (Monge–Kantorovich / IDT / smoothed 3D-LUT) plus a **SegFormer** scene model that matches region-to-region (sky↔sky, skin↔skin). Auto-selected by measured ΔE00. | Matching shots from the same shoot — highest measurable accuracy. |
-| **Cinematic AI** 🧠 | **CanonCGT** (CVPR 2026), a learned reference-grading model, running on your GPU (Apple Silicon / MPS). | A tasteful, photorealistic *look* transfer across very different scenes. |
+| The two clips | What happens |
+|---------------|--------------|
+| Show the same place from different angles or distances | **Objects**: a vision model (DINOv2) finds the same things in both shots, and ten colourist controls are solved so that they match. |
+| Are the very same frame (a clip and its graded copy) | Recognised automatically and matched pixel by pixel. |
+| Have little in common | A careful, rough match, and the panel says so. **Overall look** copies the mood of the reference instead. |
 
-Both bake into a single flicker-free 3D LUT that the native effect applies, and both are driven by
-the same live Intensity slider (0–200 %).
+Nobody has to choose a mode. After a match the panel shows After / Before / Reference, says how sure it
+is, and has sliders for strength, exposure, temperature, tint, contrast and saturation.
 
 ## How accurate?
 
-Measured by applying a known colour distortion and recovering it (ΔE00 = perceived colour
-difference; **< 1 = the eye can't tell**). Verified against an independent `.cube` reader.
+The exam (`tests/eval_scene.py`): two shots of one set that a colourist has already matched. One of them is
+given a wrong grade; the engine must bring it back. The number is the colour error that is left
+(Oklab x100, mean of 52 pairs x 6 grades).
 
-| Scenario | Before ΔE00 | After ΔE00 |
-|----------|-------------|------------|
-| Linear difference (white balance + primaries) | 4.73 | **0.03** |
-| Non-linear difference (tone curve + saturation) | 9.45 | **0.06** |
-| Different scene (distribution match) | 9.45 | **0.70** |
-| Real H.264 video (end-to-end) | 9.50 | **0.32** |
+| | Error left |
+|---|---|
+| Doing nothing | 4.09 |
+| Statistics matching (colourMatik 1.x; the usual "transfer the colour distribution" method) | 3.81 |
+| **Scene matching (2.0)** | **1.81** |
 
 ---
 
@@ -105,12 +106,13 @@ paste a download URL for Adobe's **Windows** After Effects SDK zip (Adobe's lice
 allow us to bundle the SDK). The action reuses the SDK's own sample project, so Adobe's
 official PiPL build steps apply unmodified.
 
-## Use it (2 clicks)
+## Use it
 
 1. Open **Window ▸ UXP Plugins ▸ colourMatik**.
-2. Select the **reference** clip → *Use selected clip*; select the **target** clip → *Use selected clip*.
-3. Pick **Accurate** or **Cinematic AI**, then **Match & Apply**. The `colourMatik` effect is added
-   automatically. Drag **Intensity** to taste (live).
+2. Select the **reference** clip on the timeline and click *Reference*; select the clip to change and click *Target*.
+3. Click **Match**. The `colourMatik` effect is added to the target clip. Fine-tune it with the sliders.
+
+**Match every clip on the timeline** does the same for all clips against one reference.
 
 There's also a headless CLI: `./colourmatik-cli target.mp4 reference.mp4 -o match.cube`.
 
@@ -118,10 +120,10 @@ There's also a headless CLI: `./colourmatik-cli target.mp4 reference.mp4 -o matc
 
 ## How it works
 
-- **Engine** (`colourmatik/`) — a local FastAPI server that does the colour maths + AI and bakes a
+- **Engine** (`colourmatik/`) — a local FastAPI server that does the matching and bakes a
   33³/65³ `.cube` LUT. Runs on `http://127.0.0.1:8765`; the `.cube` also works in DaVinci Resolve / FCP.
-- **Panel** (`colourmatik-uxp/`) — the Premiere UXP panel; reads the selected clips, calls the
-  engine, and adds/configures the native effect.
+- **Panels** (`panel/`) — one source for Premiere (UXP) and After Effects (CEP); `python3 panel/build.py` writes
+  `colourmatik-uxp/` and `colourmatik-cep/` and stamps the version from `version.json`.
 - **Native effect** (`colourmatik-fx/`) — a real After Effects–SDK effect that applies the LUT with a
   built-in Intensity slider (C++ source + a pre-built Apple-Silicon build).
 
@@ -129,9 +131,11 @@ Run the tests with `PYTHONPATH=. ./.venv/bin/python tests/run_tests.py`.
 
 ## Credits & third-party
 
-- **CanonCGT** — *Reference-Based Color Grading via Canonical Pivot Representation*, CVPR 2026
-  ([repo](https://github.com/Jinwon-Ko/CanonCGT), Apache-2.0) — fetched by `setup.sh`.
-- **SegFormer** (NVIDIA, ADE20K) via 🤗 Transformers — scene segmentation.
+- **DINOv2** ViT-S/14 (Meta, Apache-2.0) — the vision model; ships with the engine (`colourmatik/models/LICENSE-dinov2`).
+- The matching network (`colourmatik/models/shotmatch.npz`) was trained for colourMatik on photos of the public COCO
+  data set. No user footage was used.
+- **YuNet** (OpenCV Zoo, MIT) — face detection.
+- Optional, developer installs only: **CanonCGT** (CVPR 2026, [repo](https://github.com/Jinwon-Ko/CanonCGT), Apache-2.0) and **SegFormer** (NVIDIA).
 - Classical transport after Reinhard (2001) and Pitié & Kokaram (Monge–Kantorovich / IDT).
 
 Personal tool by **Sevki Bugra Ozbek** — [catheadai.com](https://catheadai.com).

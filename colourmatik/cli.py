@@ -8,7 +8,8 @@ import argparse
 from pathlib import Path
 
 from . import io as cmio
-from .match import match, format_report
+from .match import match, match_shots, format_report
+from . import scene
 from .lut import write_cube, apply_lut
 from .viz import make_comparison
 from .metrics import image_delta_e00, summarize
@@ -22,8 +23,10 @@ def main(argv=None) -> int:
     p.add_argument("-o", "--out", default="colourMatik.cube", help="output .cube LUT")
     p.add_argument("--tf", default="sRGB", help="transfer function: sRGB | Rec709 | BT1886")
     p.add_argument("--size", type=int, default=65, help="3D LUT size (default 65)")
+    p.add_argument("--classic", action="store_true",
+                   help="the statistics engine of 1.x instead of matching the things both shots show")
     p.add_argument("--distribution", action="store_true",
-                   help="different scenes / no shared content (distribution match)")
+                   help="with --classic: different scenes / no shared content")
     p.add_argument("--no-skin", action="store_true",
                    help="disable skin-tone protection (on by default)")
     p.add_argument("--frames", type=int, default=3,
@@ -38,8 +41,13 @@ def main(argv=None) -> int:
     src = cmio.load_any(args.source, args.src_time, frames=args.frames)
     ref = cmio.load_any(args.reference, args.ref_time, frames=args.frames)
 
-    res = match(src, ref, corresponded=not args.distribution, tf=args.tf,
-                size=args.size, skin_protect=not args.no_skin)
+    if scene.available() and not args.classic:
+        n = lambda path, t: args.frames if t is None and Path(path).suffix.lower() not in cmio.IMAGE_EXTS else 1
+        res = match_shots(src, ref, tf=args.tf, size=args.size, src_frames=n(args.source, args.src_time),
+                          tgt_frames=n(args.reference, args.ref_time))
+    else:
+        res = match(src, ref, corresponded=not args.distribution, tf=args.tf,
+                    size=args.size, skin_protect=not args.no_skin)
     title = f"colourMatik {Path(args.source).stem}->{Path(args.reference).stem}"
     write_cube(args.out, res.lut, title=title)
 
@@ -52,7 +60,7 @@ def main(argv=None) -> int:
         ref1 = cmio.load_any(args.reference, args.ref_time, frames=1)
         matched1 = apply_lut(src1, res.lut)
         db = da = None
-        corresponded = not args.distribution
+        corresponded = res.corresponded
         if corresponded and src1.shape == ref1.shape:
             db = summarize(image_delta_e00(src1, ref1, args.tf))["mean"]
             da = summarize(image_delta_e00(matched1, ref1, args.tf))["mean"]

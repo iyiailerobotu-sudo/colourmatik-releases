@@ -44,6 +44,18 @@ $v = WaitAnswer 150
 Check "the engine starts after a silent install" ($v -eq $want) "(version $v, expected $want)"
 Check "one keeper runs it" (@(Keepers).Count -eq 1) "($(@(Keepers).Count) keepers)"
 
+# the vision model runs on this Windows with the bundled Python: two framings of
+# one drawn room, one of them warmer (tests/run_tests.py _room)
+$pics = Join-Path $env:TEMP "cmk-pics"; New-Item -ItemType Directory -Force -Path $pics | Out-Null
+$make = "import sys; sys.path.insert(0, r'$(Split-Path $PSScriptRoot)'); import numpy as np; from PIL import Image; from tests.run_tests import _room; a = _room(); s = lambda x, n: Image.fromarray((np.clip(x, 0, 1) * 255 + .5).astype('uint8')).save(r'$pics' + '/' + n); s(a, 'wide.png'); s(a[150:560, 380:1110] * [1.12, 1.0, .86], 'close.png')"
+$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+& (Join-Path $inst ".venv\Scripts\python.exe") -W ignore -c $make 2>&1 | Out-Null
+$ErrorActionPreference = $old
+$body = @{ source_path = (Join-Path $pics "close.png"); reference_path = (Join-Path $pics "wide.png"); mode = "auto" } | ConvertTo-Json
+$t0 = Get-Date
+try { $m = Invoke-RestMethod "http://127.0.0.1:8765/match_paths" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 120 } catch { $m = $null; Write-Host $_ }
+Check "a match on this machine recognises the things in both shots" ($m -and $m.ok -and $m.method -eq "scene") ("({0}, {1}, {2:N1} s)" -f $m.method, $m.info.confidence, ((Get-Date) - $t0).TotalSeconds)
+
 # an update with the same runtime: the program is refreshed, the runtime left alone
 $marker = Join-Path $inst "runtime\keep.marker"; Set-Content $marker "x"
 & (Join-Path $inst "windows\fetch-latest.ps1") -Dest $inst -SetupExe $Setup

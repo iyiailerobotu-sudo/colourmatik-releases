@@ -1,5 +1,5 @@
 {
-  "version": "1.9.0",
+  "version": "2.0.0",
   "url": "https://releases.catheadai.com/colourmatik/colourMatik-windows-setup.exe",
-  "notes": "colourMatik 1.9.0 - installs without downloading anything: the engine's own Python comes inside the installer. A match that looks wrong can be saved for review in one click, and the panel can start or restart the engine itself."
+  "notes": "colourMatik 2.0.0 - a new way of matching: the engine recognises the things both shots show (the wall, the lamp, the face) and gives them the same colour, so nothing is painted blotchy any more. New panel with the two frames, the result, how sure the match is, and exposure, temperature, tint, contrast and saturation corrections. No more \"Same scene\" switch, and a match takes a few seconds."
 }

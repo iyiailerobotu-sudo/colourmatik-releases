@@ -277,6 +277,8 @@ def _strip_black_bars(img: np.ndarray) -> np.ndarray:
     right = run(luma.mean(axis=0)[::-1], luma.std(axis=0)[::-1], int(w * 0.35))
     if top + bot >= h - 16 or left + right >= w - 16:
         return img
+    # the row where a bar ends is half bar, half picture: leave it out as well
+    top, bot, left, right = (k + 2 if k else 0 for k in (top, bot, left, right))
     return img[top:h - bot if bot else h, left:w - right if right else w]
 
 
@@ -463,7 +465,10 @@ def load_any(path: str | Path, t: float | None = None, frames: int = 1,
         return _cap_size(load_image(path), max_side)
     try:
         if t is not None:
-            return extract_frame(path, t, max_side=max_side)
+            # The panel's normal path (the frame under the playhead). It skipped
+            # this until 2.0: the cinema bars of a 2.39:1 picture in a 16:9 file
+            # are a third of all pixels, and counted as "black" in every match.
+            return _strip_black_bars(extract_frame(path, t, max_side=max_side))
         return extract_frames(path, frames, start=start, end=end, robust=robust,
                               max_side=max_side)
     except Exception:

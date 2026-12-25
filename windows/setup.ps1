@@ -15,7 +15,7 @@ Set-Location $Root
 # A freshly installed engine is slow the first time it runs (every new library
 # is checked as it is first loaded): one tiny match here, under Setup's
 # progress bar, instead of in the user's first match.
-$warm = "import numpy as np, subprocess, imageio_ffmpeg, cv2; import colourmatik.webapp; from colourmatik.match import match; r = np.random.default_rng(0); match(r.random((48, 64, 3)), r.random((48, 64, 3)), corresponded=False, size=17); subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-version'], capture_output=True)"
+$warm = "import numpy as np, subprocess, imageio_ffmpeg, cv2; import colourmatik.webapp; from colourmatik.match import match_shots; r = np.random.default_rng(0); match_shots(r.random((96, 128, 3)), r.random((96, 128, 3)), size=17); subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-version'], capture_output=True)"
 # Run Python and only look at its exit code. Windows PowerShell 5.1 turns
 # anything a program writes to stderr into a terminating error while
 # $ErrorActionPreference is "Stop" - even with 2>$null - and colour-science

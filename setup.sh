@@ -21,9 +21,9 @@ prog() { { [ -n "${COLOURMATIK_PROGRESS:-}" ] && echo "$1|$2|$3" > "$COLOURMATIK
 # progress bar, instead of in the user's first match.
 WARMUP='import numpy as np, subprocess, imageio_ffmpeg, cv2
 import colourmatik.webapp
-from colourmatik.match import match
+from colourmatik.match import match_shots
 r = np.random.default_rng(0)
-match(r.random((48, 64, 3)), r.random((48, 64, 3)), corresponded=False, size=17)
+match_shots(r.random((96, 128, 3)), r.random((96, 128, 3)), size=17)
 subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-version"], capture_output=True)'
 warm_up() {
   prog 42 44 "Preparing the engine (first run)…"

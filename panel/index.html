@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <style>
+    /* Neutral greys only: colour is judged next to this panel, so nothing in it
+       may tint the eye. The pictures and the mark are the only colour.
+       UXP is not a browser: no grid, no flex gap, no aspect-ratio, no shadows. */
+    body {
+      margin: 0; padding: 14px 14px 12px; box-sizing: border-box; min-height: 100vh; overflow-y: auto;
+      background: #1e1e1e; color: #dcdcdc; font-family: "Adobe Clean", "Source Sans Pro", "Segoe UI", -apple-system, sans-serif; font-size: 12px;
+    }
+    .hidden { display: none !important; }
+    .row { display: flex; flex-direction: row; align-items: center; }
+    .grow { flex: 1 1 auto; min-width: 0; }
+    .link { color: #b4b4b4; cursor: pointer; }
+    .link:hover { color: #ffffff; }
+    .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* header */
+    #head { margin-bottom: 14px; }
+    #mark { width: 20px; height: 20px; flex: 0 0 auto; margin-right: 8px; }
+    #word { font-size: 14px; font-weight: 700; color: #f0f0f0; }
+    #engine-state { font-size: 11px; color: #9a9a9a; }
+    #engine-dot { width: 7px; height: 7px; border-radius: 4px; background: #6a6a6a; margin-right: 6px; flex: 0 0 auto; }
+    #engine-dot.up { background: #58b27c; }
+    #engine-dot.down { background: #d9a04a; }
+
+    /* the two shots */
+    #shots { align-items: flex-start; margin-bottom: 12px; }
+    .shot { flex: 1 1 0; min-width: 0; cursor: pointer; }
+    .shot.left { margin-right: 10px; }
+    .pic {
+      box-sizing: border-box; width: 100%; height: 84px; border: 1px solid #3c3c3c; border-radius: 5px; background: #171717; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .shot:hover .pic { border-color: #8a8a8a; }
+    .shot.set .pic { border-color: #4a4a4a; }
+    .pic img { width: 100%; display: block; }
+    .pic .ask { padding: 0 10px; font-size: 11px; line-height: 15px; text-align: center; color: #8c8c8c; }
+    .cap { margin-top: 6px; }
+    .cap .what { font-size: 12px; font-weight: 700; color: #ececec; }
+    .cap .name { margin-top: 1px; font-size: 11px; color: #8c8c8c; }
+
+    /* saved references */
+    #library { display: flex; flex-direction: row; overflow-x: auto; margin: 0 0 12px; }
+    .lib-item { flex: 0 0 auto; width: 58px; height: 34px; margin-right: 6px; border: 1px solid #3c3c3c; border-radius: 4px; overflow: hidden; cursor: pointer; position: relative; }
+    .lib-item:hover { border-color: #8a8a8a; }
+    .lib-item img { width: 100%; display: block; }
+    .lib-x { position: absolute; top: 0; right: 0; width: 15px; height: 15px; line-height: 14px; text-align: center; font-size: 11px; color: #e0e0e0; background: #171717; display: none; }
+    .lib-item:hover .lib-x { display: block; }
+
+    /* buttons are divs: the host paints its own look over real ones */
+    .btn { box-sizing: border-box; width: 100%; height: 34px; line-height: 34px; border-radius: 5px; text-align: center; font-size: 12px; font-weight: 700; cursor: pointer; }
+    #run { background: #e6e6e6; color: #161616; }
+    #run:hover { background: #ffffff; }
+    #run.off { background: #333333; color: #7d7d7d; cursor: default; }
+    #run.loading { background: #2b2b2b; color: #dcdcdc; cursor: default; font-weight: 400; }
+    #run-all { margin-top: 8px; height: 28px; line-height: 26px; border: 1px solid #3c3c3c; color: #c4c4c4; font-weight: 400; }
+    #run-all:hover { border-color: #8a8a8a; color: #ffffff; }
+    #run-all.off { color: #6a6a6a; border-color: #303030; cursor: default; }
+    #prog-img { display: none; margin: 6px auto 0; }
+
+    /* messages */
+    #status { margin-top: 12px; font-size: 11px; line-height: 16px; color: #a4a4a4; word-break: break-word; }
+    #status-state { font-weight: 700; color: #dcdcdc; margin-right: 5px; }
+    #status.done #status-state { color: #6cc592; }
+    #status.error #status-state { color: #ee8a7f; }
+    #status.error #status-msg { color: #dcdcdc; }
+
+    /* the result */
+    .rule { height: 1px; background: #333333; margin: 14px 0 12px; }
+    .tabs { display: flex; flex-direction: row; }
+    .tab { padding: 0 0 5px; margin-right: 14px; font-size: 12px; color: #8c8c8c; cursor: pointer; border-bottom: 2px solid #1e1e1e; }
+    .tab:hover { color: #dcdcdc; }
+    .tab.on { color: #f0f0f0; font-weight: 700; border-bottom-color: #dcdcdc; }
+    #trust { font-size: 11px; color: #a4a4a4; padding-bottom: 6px; }
+    #trust.high { color: #6cc592; }
+    #trust.low { color: #d9a04a; }
+    #big { width: 100%; display: block; margin: 2px auto 0; border-radius: 4px; }
+    #looks { margin-top: 10px; }
+    #looks .lab { width: 78px; flex: 0 0 auto; color: #a4a4a4; font-size: 11px; }
+    .pick { flex: 1 1 0; height: 24px; line-height: 23px; box-sizing: border-box; border: 1px solid #3c3c3c; text-align: center; font-size: 11px; color: #a4a4a4; cursor: pointer; }
+    .pick:hover { color: #ffffff; }
+    .pick.on { background: #3a3a3a; color: #f4f4f4; }
+    .pick.first { border-radius: 4px 0 0 4px; }
+    .pick.last { border-radius: 0 4px 4px 0; border-left: 0; }
+
+    /* corrections */
+    #adjust-head { margin: 14px 0 4px; }
+    #adjust-head .t { font-weight: 700; color: #ececec; }
+    .adj { height: 26px; }
+    .adj .lab { width: 78px; flex: 0 0 auto; font-size: 11px; color: #a4a4a4; cursor: pointer; }
+    .adj input { flex: 1 1 auto; min-width: 0; width: 100%; margin: 0; height: 18px; accent-color: #c8c8c8; cursor: pointer; }
+    .adj .val { width: 40px; flex: 0 0 auto; text-align: right; font-size: 11px; color: #dcdcdc; }
+
+    /* the rest */
+    #format { margin-top: 12px; }
+    #format .lab { width: 92px; flex: 0 0 auto; font-size: 11px; color: #a4a4a4; }
+    #tf { width: 100%; background: #262626; color: #dcdcdc; border: 1px solid #3c3c3c; border-radius: 4px; padding: 4px 6px; font-size: 11px; }
+    #foot { font-size: 11px; color: #7d7d7d; line-height: 18px; }
+    #foot .link { margin-right: 12px; }
+    #engine-link.down { color: #d9a04a; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div id="head" class="row">
+    <svg id="mark" viewBox="0 0 24 24">
+      <rect x="2" y="4" width="6" height="16" rx="1.6" fill="#4ea1f7"></rect>
+      <rect x="9" y="4" width="6" height="16" rx="1.6" fill="#33ab5f"></rect>
+      <rect x="16" y="4" width="6" height="16" rx="1.6" fill="#e2a33e"></rect>
+    </svg>
+    <div id="word" class="grow">colourMatik</div>
+    <div id="engine-dot"></div>
+    <div id="engine-state">Connecting</div>
+  </div>
+
+  <div id="shots" class="row">
+    <div id="refBtn" class="shot left">
+      <div id="refPic" class="pic"><div class="ask" id="refAsk"></div><img id="refImg" class="hidden" alt=""></div>
+      <div class="cap">
+        <div class="row"><div class="what grow">Reference</div><div id="lib-save" class="link hidden">Save</div></div>
+        <div id="refName" class="name cut">The look to copy</div>
+      </div>
+    </div>
+    <div id="srcBtn" class="shot">
+      <div id="srcPic" class="pic"><div class="ask" id="srcAsk"></div><img id="srcImg" class="hidden" alt=""></div>
+      <div class="cap">
+        <div class="what">Target</div>
+        <div id="srcName" class="name cut">The clip to change</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="library" class="hidden"></div>
+
+  <div id="run" class="btn off"><span id="run-label">Match</span></div>
+  <img id="prog-img" width="300" height="34" alt="">
+  <div id="run-all" class="btn off hidden"><span id="run-all-label">Match every clip on the timeline</span></div>
+
+  <div id="status" class="idle"><span id="status-state"></span><span id="status-msg"></span></div>
+
+  <div id="result" class="hidden">
+    <div class="rule"></div>
+    <div class="row">
+      <div class="tabs grow">
+        <div id="tab-after" class="tab on">After</div>
+        <div id="tab-before" class="tab">Before</div>
+        <div id="tab-reference" class="tab">Reference</div>
+      </div>
+      <div id="trust"></div>
+    </div>
+    <img id="big" alt="">
+    <div id="looks" class="row hidden">
+      <div class="lab">Match by</div>
+      <div id="look-scene" class="pick first">Objects</div>
+      <div id="look-grade" class="pick last">Overall look</div>
+    </div>
+    <div id="adjust">
+      <div id="adjust-head" class="row"><div class="t grow">Adjust</div><div id="reset" class="link">Reset</div></div>
+      <div class="row adj"><div class="lab" id="lab-strength">Strength</div><input type="range" id="strength" min="0" max="200" value="100" step="1"><div class="val" id="val-strength">100%</div></div>
+      <div class="row adj"><div class="lab" id="lab-exposure">Exposure</div><input type="range" id="exposure" min="-100" max="100" value="0" step="1"><div class="val" id="val-exposure">0</div></div>
+      <div class="row adj"><div class="lab" id="lab-temperature">Temperature</div><input type="range" id="temperature" min="-100" max="100" value="0" step="1"><div class="val" id="val-temperature">0</div></div>
+      <div class="row adj"><div class="lab" id="lab-tint">Tint</div><input type="range" id="tint" min="-100" max="100" value="0" step="1"><div class="val" id="val-tint">0</div></div>
+      <div class="row adj"><div class="lab" id="lab-contrast">Contrast</div><input type="range" id="contrast" min="-100" max="100" value="0" step="1"><div class="val" id="val-contrast">0</div></div>
+      <div class="row adj"><div class="lab" id="lab-saturation">Saturation</div><input type="range" id="saturation" min="-100" max="100" value="0" step="1"><div class="val" id="val-saturation">0</div></div>
+    </div>
+  </div>
+
+  <div class="rule"></div>
+  <div id="format" class="row">
+    <div class="lab">Camera format</div>
+    <div class="grow">
+      <select id="tf">
+        <option value="sRGB" selected>Standard (Rec.709)</option>
+        <option value="SLog3">Sony S-Log3</option>
+        <option value="CLog3">Canon Log 3</option>
+        <option value="VLog">Panasonic V-Log</option>
+        <option value="Log3G10">RED Log3G10</option>
+        <option value="AppleLog">Apple Log</option>
+        <option value="LogC3">ARRI LogC3</option>
+        <option value="LogC4">ARRI LogC4</option>
+      </select>
+    </div>
+  </div>
+  <div class="rule"></div>
+  <div id="foot">
+    <div class="row">
+      <div id="update-link" class="link">Check for updates</div>
+      <div id="engine-link" class="link">Restart engine</div>
+      <div id="review-link" class="link hidden">Report this match</div>
+      <div id="review-show" class="link hidden">Show folder</div>
+    </div>
+    <div class="row"><div id="version" class="grow"></div><div id="site-link" class="link" style="margin-right:0">catheadai.com</div></div>
+  </div>
+  <!--HOST-->
+  <script src="main.js"></script>
+</body>
+</html>

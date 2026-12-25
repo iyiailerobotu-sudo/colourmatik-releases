@@ -1,0 +1,505 @@
+/* ==== colourMatik panel: everything both hosts share ========================
+ * Built by panel/build.py into colourmatik-uxp/main.js (Premiere Pro) and
+ * colourmatik-cep/client/main.js (After Effects). Edit it in panel/, never in
+ * the built files. The host file above provides HOST, getJSON and postJSON.
+ *
+ * What the user does: pick a reference, pick a target, Match. The engine finds
+ * out by itself whether the two shots share a frame, a place or nothing at all;
+ * the panel shows the result, says how sure it is, and offers corrections. */
+const $ = (id) => document.getElementById(id);
+const SITE_URL = "https://catheadai.com";
+const TRIMS = ["exposure", "temperature", "tint", "contrast", "saturation"];
+const state = { ref: null, target: null, rid: null, slot: null, matchTarget: null, views: null, tab: "after", look: null };
+let _runGen = 0;            // a newer match invalidates everything an older one still wants to do
+let _busy = "";             // "match" | "all" | "update" | "engine": one long job at a time
+const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const _err = (e) => String((e && e.message) || e);
+const _baseName = (p) => (p ? String(p).split(/[\\/]/).pop() : "");
+const _show = (id, on) => { $(id).className = String($(id).className || "").replace(/\s*\bhidden\b/g, "") + (on ? "" : " hidden"); };
+
+function setStatus(label, msg, kind) {
+  $("status-state").textContent = label;
+  $("status-msg").textContent = msg;
+  $("status").className = kind || "idle";
+}
+const _off = {};
+function refreshRun() {
+  _off.run = !(state.ref && state.target) || !!_busy;
+  _off.all = !state.ref || !!_busy;
+  $("run").className = "btn" + (_busy === "match" || _busy === "update" ? " loading" : _off.run ? " off" : "");
+  $("run-all").className = "btn" + (_off.all ? " off" : "") + (HOST.allClips ? "" : " hidden");
+}
+
+/* ---- progress --------------------------------------------------------------
+ * The bar is a picture the engine draws (/bardata): Premiere mis-renders
+ * layered layouts, but a data-URL image at its natural size is always right. */
+const CHAM_FRAMES = 18;
+let _barTimer = null, _barBusy = false, _barFrame = 0, _barPct = 0, _jobTimer = null;
+async function _barStep() {
+  if (_barBusy) return;
+  _barBusy = true;
+  _barFrame = (_barFrame + 1) % CHAM_FRAMES;
+  try {
+    const j = await getJSON("/bardata?pct=" + _barPct.toFixed(2) + "&f=" + _barFrame, 2500);
+    if (j && j.img) { $("prog-img").src = j.img; if (_barTimer) $("prog-img").style.display = "block"; }
+  } catch (e) {} finally { _barBusy = false; }
+}
+function _barStart() { _barPct = 0; if (!_barTimer) _barTimer = setInterval(_barStep, 140); }
+function _barStop() {
+  if (_barTimer) clearInterval(_barTimer);
+  if (_jobTimer) clearInterval(_jobTimer);
+  _barTimer = _jobTimer = null;
+  $("prog-img").style.display = "none";
+  $("run-label").textContent = "Match";
+}
+function _barFollow(jobId) {
+  _barStart();
+  $("run-label").textContent = "Reading the clips";
+  let polling = false;
+  _jobTimer = setInterval(async () => {
+    _barPct = Math.min(0.97, _barPct + 0.008);          // never looks frozen inside a stage
+    if (polling) return;
+    polling = true;
+    try {
+      const j = await getJSON("/progress/" + jobId, 4000);
+      if (j && typeof j.pct === "number" && _jobTimer) { _barPct = Math.max(_barPct, j.pct); if (j.msg) $("run-label").textContent = j.msg; }
+    } catch (e) {} finally { polling = false; }
+  }, 220);
+}
+
+/* ---- the two shots --------------------------------------------------------- */
+function _sizeCards() {
+  if (state.rid) _sizeBig(state.tab);
+  for (const id of ["refPic", "srcPic"]) {
+    const w = $(id).clientWidth || $(id).offsetWidth || 0;
+    if (w > 40) $(id).style.height = Math.round((w - 2) * 9 / 16) + 2 + "px";
+  }
+}
+async function _fillCard(side, clip) {
+  $(side + "Name").textContent = clip.name || _baseName(clip.path);
+  $(side + "Btn").className = "shot set" + (side === "ref" ? " left" : "");
+  $(side + "Ask").textContent = "Loading the frame";
+  _show(side + "Img", false); _show(side + "Ask", true);
+  let j = null;
+  try { j = await postJSON("/frame", { path: clip.path, at: clip.at, start: clip.start, end: clip.end }, 20000); } catch (e) { j = { error: _err(e) }; }
+  if ((side === "ref" ? state.ref : state.target) !== clip) return;      // another clip was picked meanwhile
+  if (j && j.img) { $(side + "Img").src = j.img; _show(side + "Ask", false); _show(side + "Img", true); }
+  else $(side + "Ask").textContent = "No preview for this clip";
+}
+async function _pick(side) {
+  if (_busy) return;
+  const word = side === "ref" ? "reference" : "target";
+  try {
+    const clip = await HOST.pick();
+    if (!clip || !clip.path) return setStatus("Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
+    if (side === "ref") { state.ref = clip; _show("lib-save", true); $("lib-save").textContent = "Save"; }
+    else { state.target = clip; _closeResult(); }
+    refreshRun();
+    if (side === "src" && !HOST.canApply(clip)) setStatus("Target set.", "It is not on the timeline, so the match can be shown but not applied. Select it on the timeline to apply it.", "idle");
+    else if (state.ref && state.target) setStatus("Ready.", "The frame under the playhead is the one that is matched.", "idle");
+    else setStatus("", side === "ref" ? "Now select the " + HOST.item + " to change and click Target." : "Now select the " + HOST.item + " with the look you want and click Reference.", "idle");
+    await _fillCard(side, clip);
+  } catch (e) { setStatus("Error.", _err(e), "error"); }
+}
+const captureRef = () => _pick("ref");
+const captureSrc = () => _pick("src");
+
+/* ---- saved references ------------------------------------------------------ */
+async function loadLibrary() {
+  try {
+    const j = await getJSON("/library_list", 8000);
+    const box = $("library");
+    box.innerHTML = "";
+    if (!j || !j.ok || !j.items || !j.items.length) { box.className = "hidden"; return; }
+    for (const it of j.items) {
+      const d = document.createElement("div"), img = document.createElement("img"), x = document.createElement("div");
+      d.className = "lib-item"; d.title = it.name; img.src = it.thumb; x.className = "lib-x"; x.textContent = "\u00d7"; x.title = "Remove";
+      d.appendChild(img); d.appendChild(x);
+      d.addEventListener("click", () => {
+        if (_busy) return;
+        state.ref = { path: it.path, name: it.name, at: typeof it.at === "number" ? it.at : null, start: null, end: null };
+        _show("lib-save", false);
+        refreshRun();
+        setStatus(state.target ? "Ready." : "", state.target ? "Reference set from your saved looks." : "Now select the " + HOST.item + " to change and click Target.", "idle");
+        _fillCard("ref", state.ref);
+      });
+      x.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        try { await postJSON("/library_del", { id: it.id }, 8000); } catch (e) {}
+        loadLibrary();
+      });
+      box.appendChild(d);
+    }
+    box.className = "";
+  } catch (e) {}
+}
+async function saveRefToLibrary(ev) {
+  if (ev && ev.stopPropagation) ev.stopPropagation();                    // the card behind it picks a clip
+  if (!state.ref || $("lib-save").textContent !== "Save") return;
+  try {
+    const j = await postJSON("/library_add", { path: state.ref.path, t: state.ref.at }, 20000);
+    if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
+    $("lib-save").textContent = "Saved";
+    loadLibrary();
+  } catch (e) { setStatus("Not saved.", _err(e), "error"); }
+}
+
+/* ---- the result ------------------------------------------------------------ */
+function _closeResult() { _lookDirty = false; state.rid = null; state.slot = null; state.views = null; state.matchTarget = null; _show("result", false); _reviewHide(); }
+function _tab(name) {
+  state.tab = name;
+  for (const t of ["after", "before", "reference"]) $("tab-" + t).className = "tab" + (t === name ? " on" : "");
+  if (state.views && state.views[name]) $("big").src = state.views[name];
+  _sizeBig(name);
+}
+/* A tall picture would push the sliders off the panel: no taller than wide. */
+function _sizeBig(name) {
+  const box = $("result").clientWidth || $("result").offsetWidth || 0, v = state.views || {};
+  const ar = (name === "reference" ? v.reference_ratio : v.ratio) || 16 / 9;
+  if (box > 40) $("big").style.width = Math.round(Math.min(box, box * 0.8 * ar)) + "px";
+}
+const _TRUST = { high: "Strong match", medium: "Good match", low: "Check this one" };
+function _openResult(j) {
+  const info = j.info || {}, looks = (j.looks || []).map((l) => l.key);
+  state.rid = j.rid; state.views = j.views || {}; state.look = j.method;
+  $("trust").textContent = _TRUST[info.confidence] || "";
+  $("trust").className = info.confidence || "";
+  _show("looks", looks.indexOf("scene") >= 0 && looks.indexOf("grade") >= 0);
+  _markLook(j.method);
+  _resetAdjust();
+  _show("result", true);
+  _tab("after");
+  _reviewShow();
+}
+function _story(info) {
+  if (!info || !info.kind) return "";
+  if (info.notice) return info.notice;
+  if (info.kind === "same frame") return "Both clips show the same frame, so it was matched pixel by pixel.";
+  if (info.alike === false) return "These shots have little in common, so this is a rough match. Overall look may suit them better.";
+  return info.confidence === "low" ? "The shots differ a lot. Compare After with Reference and fine-tune it below."
+                                   : "The same things in both shots now have the same colour.";
+}
+
+/* ---- Match ----------------------------------------------------------------- */
+async function _matchClips(target, ref, jobId) {
+  const j = await postJSON("/match_paths", {
+    source_path: target.path, reference_path: ref.path, mode: "auto", tf: $("tf").value || "sRGB", frames: 5,
+    source_in: target.start, source_out: target.end, source_at: target.at,
+    reference_in: ref.start, reference_out: ref.end, reference_at: ref.at, job_id: jobId || null,
+  }, 300000);
+  if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
+  return j;
+}
+async function run() {
+  if (_busy || !state.ref || !state.target) return;
+  const gen = ++_runGen, target = state.target, ref = state.ref;         // this match belongs to these clips
+  const jobId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  _busy = "match"; _closeResult(); refreshRun();
+  setStatus("", "", "busy");
+  _barFollow(jobId);
+  try {
+    const j = await _matchClips(target, ref, jobId);
+    if (gen !== _runGen) return;
+    const slot = await postJSON("/effect_lut", { rid: j.rid }, 30000);
+    if (gen !== _runGen) return;
+    if (!slot || !slot.ok) throw new Error((slot && slot.error) || "the look could not be written");
+    _openResult(j);
+    state.slot = slot.slot; state.matchTarget = target;
+    if (HOST.canApply(target)) {
+      await HOST.apply(target, slot.slot, 100);
+      if (gen !== _runGen) return;
+      setStatus("Matched.", _story(j.info), "done");
+    } else setStatus("Matched, not applied.", "Select the target on the timeline, click Target and match again to put it on the clip.", "done");
+  } catch (e) {
+    if (gen === _runGen) setStatus("Not matched.", _err(e), "error");
+  } finally {
+    if (gen === _runGen) { _busy = ""; _barStop(); refreshRun(); }
+  }
+}
+
+/* ---- corrections -----------------------------------------------------------
+ * While a slider moves, the picture follows (a dry run in the engine, no file
+ * written); when it rests, the look is written and the clip gets it. Strength
+ * is the effect's own Intensity, so it needs no new look at all. */
+let _seeBusy = false, _seeAgain = false, _bakeTimer = null, _bakeGen = 0;
+let _lookDirty = false;     // a correction or another look that the clip has not got yet
+const _num = (id) => { const v = parseInt($(id).value, 10); return isFinite(v) ? v : (id === "strength" ? 100 : 0); };
+function _trims() { const t = {}; for (const k of TRIMS) if (_num(k)) t[k] = _num(k); return t; }
+function _labels() {
+  $("val-strength").textContent = _num("strength") + "%";
+  for (const k of TRIMS) $("val-" + k).textContent = (_num(k) > 0 ? "+" : "") + _num(k);
+}
+function _resetAdjust() { $("strength").value = 100; for (const k of TRIMS) $(k).value = 0; _labels(); }
+async function _see() {
+  if (!state.rid) return;
+  if (_seeBusy) { _seeAgain = true; return; }
+  _seeBusy = true;
+  const rid = state.rid;
+  try {
+    const j = await postJSON("/effect_lut", { rid: rid, trims: _trims(), strength: _num("strength") / 100, dry: true }, 8000);
+    if (j && j.after && rid === state.rid) { state.views.after = j.after; if (state.tab === "after") $("big").src = j.after; }
+  } catch (e) {} finally { _seeBusy = false; if (_seeAgain) { _seeAgain = false; _see(); } }
+}
+function onAdjust(which) {
+  _labels();
+  if (state.tab !== "after") _tab("after");
+  _see();
+  if (which !== "strength") _lookDirty = true;
+  if (_bakeTimer) clearTimeout(_bakeTimer);
+  _bakeTimer = setTimeout(() => _bake(), which === "strength" ? 120 : 300);
+}
+/* variant: a look to switch to. The look is written only when it changed; it
+ * stays "dirty" until it is, so moving Strength right after a colour slider
+ * cannot lose the colour change. */
+async function _bake(variant) {
+  if (!state.rid || !state.matchTarget) return;
+  if (_bakeTimer) { clearTimeout(_bakeTimer); _bakeTimer = null; }
+  if (variant) _lookDirty = true;
+  const gen = ++_bakeGen, rid = state.rid, target = state.matchTarget;
+  try {
+    if (_lookDirty) {
+      const body = { rid: rid, trims: _trims(), strength: _num("strength") / 100 };
+      if (variant) body.variant = variant;
+      const j = await postJSON("/effect_lut", body, 30000);
+      if (rid !== state.rid || gen !== _bakeGen) return;                 // a newer correction or match owns the clip
+      if (!j || !j.ok) throw new Error(j && /unknown rid/.test(j.error) ? "The engine was restarted since this match. Click Match again." : (j && j.error) || "the engine did not answer");
+      _lookDirty = false;
+      state.slot = j.slot; state.views.after = j.after;
+      if (state.tab === "after") $("big").src = j.after;
+    }
+    if (HOST.canApply(target)) await HOST.apply(target, state.slot, _num("strength"));
+  } catch (e) { if (rid === state.rid) setStatus("Not applied.", _err(e), "error"); }
+}
+function _resetOne(id) { $(id).value = id === "strength" ? 100 : 0; onAdjust(id); }
+function _markLook(key) {
+  state.look = key;
+  $("look-scene").className = "pick first" + (key === "scene" ? " on" : "");
+  $("look-grade").className = "pick last" + (key === "grade" ? " on" : "");
+}
+async function switchLook(key) {
+  if (!state.rid || state.look === key) return;
+  _markLook(key); _tab("after");
+  await _bake(key);
+  setStatus("Matched.", key === "scene" ? "Matched by the things both shots show." : "Only the overall look was copied.", "done");
+}
+
+/* ---- every clip on the timeline (Premiere) ---------------------------------
+ * Shots that look alike share one look, so nothing jumps at the cuts. */
+async function matchAll() {
+  if (_busy || !state.ref || !HOST.allClips) return;
+  const ref = state.ref;
+  _busy = "all"; _closeResult(); refreshRun();
+  const label = $("run-all-label");
+  try {
+    label.textContent = "Reading the timeline";
+    const clips = await HOST.allClips();
+    if (!clips.length) throw new Error("There are no video clips on this timeline.");
+    label.textContent = "Sorting " + clips.length + " clips";
+    const g = await postJSON("/group_shots", { items: clips.map((c, i) => ({ id: i, path: c.path, "in": c.start, out: c.end })) }, 120000);
+    if (!g || !g.ok) throw new Error((g && g.error) || "the clips could not be read");
+    let applied = 0, unsure = 0;
+    for (let k = 0; k < g.groups.length; k++) {
+      label.textContent = "Matching " + (k + 1) + " of " + g.groups.length;
+      const members = g.groups[k].map((i) => clips[i]).filter(Boolean);
+      const lead = members.reduce((a, b) => ((b.end || 0) - (b.start || 0) > (a.end || 0) - (a.start || 0) ? b : a), members[0]);
+      try {
+        const j = await _matchClips({ path: lead.path, start: lead.start, end: lead.end, at: null }, ref);
+        const s = await postJSON("/effect_lut", { rid: j.rid }, 30000);
+        if (!s || !s.ok) continue;
+        if (j.info && j.info.confidence === "low") unsure += members.length;
+        for (const m of members) { try { await HOST.apply(m, s.slot, 100); applied++; } catch (e) {} }
+      } catch (e) {}
+    }
+    const missed = clips.length - applied;
+    setStatus("Matched " + applied + " of " + clips.length + " clips.", (unsure ? unsure + " of them show something very different from the reference: check those. " : "") +
+      (missed ? missed + " could not be read or changed (offline media, or more than 60 clips)." : ""), applied ? "done" : "error");
+  } catch (e) { setStatus("Not matched.", _err(e), "error"); }
+  finally { _busy = ""; label.textContent = "Match every clip on the timeline"; refreshRun(); }
+}
+
+/* ---- "Report this match" ----------------------------------------------------
+ * A match that came out wrong is the most useful thing a user can hand over:
+ * the engine keeps the pictures, the look and every number it decided by in a
+ * folder on this computer. Nothing is sent anywhere. */
+let _reviewFolder = "";
+function _reviewHide() { _show("review-link", false); _show("review-show", false); $("review-link").textContent = "Report this match"; _reviewFolder = ""; }
+function _reviewShow() { _reviewHide(); _show("review-link", true); }
+async function saveForReview() {
+  if (!state.rid || $("review-link").textContent !== "Report this match") return;
+  $("review-link").textContent = "Saving";
+  try {
+    const j = await postJSON("/report_bad", { rid: state.rid }, 60000);
+    if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
+    _reviewFolder = j.folder;
+    $("review-link").textContent = "Saved";
+    _show("review-show", true);
+    setStatus("Saved on this computer.", "The pictures, the look and the engine's numbers are in one folder. Nothing was sent anywhere.", "done");
+  } catch (e) { $("review-link").textContent = "Report this match"; setStatus("Not saved.", _err(e), "error"); }
+}
+async function showReviewFolder() { try { await postJSON("/reveal", { path: _reviewFolder }, 10000); } catch (e) {} }
+
+/* ---- updates ----------------------------------------------------------------
+ * The engine knows the newest release (it asks once a day) and runs the
+ * updater; this panel only starts it and follows its progress. */
+let updateReady = false;
+function semverGt(a, b) {
+  const x = String(a).split("."), y = String(b).split(".");
+  for (let i = 0; i < 3; i++) { const p = +x[i] || 0, q = +y[i] || 0; if (p !== q) return p > q; }
+  return false;
+}
+async function _version(ms) {
+  try { const j = await getJSON("/version", ms || 2500); return j && j.version ? j : null; } catch (e) { return null; }
+}
+/* The engine newer than this panel = installed, but the host still runs the old
+ * panel from memory. Said plainly, or it reads as "the update did nothing". */
+async function _restartPending() { const v = await _version(3000); return v && semverGt(v.version, LOCAL_VERSION) ? v.version : null; }
+/* The older of engine and panel: comparing only the engine hid a panel that
+ * had failed to reinstall. */
+async function _installedVersion() { const v = await _version(3000); return !v || semverGt(v.version, LOCAL_VERSION) ? LOCAL_VERSION : v.version; }
+async function _latestRelease(force) {
+  const j = await getJSON("/update_check" + (force ? "?force=1" : ""), 20000);
+  if (!j || (!j.version && !j.ok)) throw new Error((j && j.error) || "no answer");
+  return j;
+}
+function _sayRestart(v) {
+  $("update-link").textContent = "Restart " + HOST.name;
+  setStatus("Version " + v + " is installed.", "Quit " + HOST.name + " and open it again to load the new panel.", "done");
+}
+async function runSelfUpdate(fromVersion) {
+  if (_busy === "update") return;
+  if (_busy) { setTimeout(autoUpdateCheck, 60000); return; }             // never restart the engine mid-match
+  _busy = "update"; refreshRun(); _barStart();
+  const el = $("update-link");
+  let label = "Updating";
+  try {
+    const r = await postJSON("/update_now", {}, 8000);
+    if (!r || !r.ok) throw new Error((r && r.error) || "the engine could not start the update");
+    setStatus("Updating colourMatik.", "You can keep working. On Windows, approve the admin prompt.", "busy");
+    const t0 = Date.now();
+    let pct = 0.02, msg = "Starting";
+    while (Date.now() - t0 < 15 * 60 * 1000) {
+      await _sleep(900);
+      let failed = null;
+      try {
+        const p = await getJSON("/update_progress", 2500);
+        if (p && p.failed) failed = p.msg || "the updater reported a failure";
+        else if (p && typeof p.pct === "number") { pct = Math.max(pct, p.pct); if (p.msg) msg = p.msg; }
+      } catch (e) {}                                                     // the engine is restarting
+      if (failed) { const fe = new Error(failed); fe.fromUpdater = true; throw fe; }
+      _barPct = pct;
+      $("run-label").textContent = "Updating " + Math.round(pct * 100) + "%: " + msg;
+      el.textContent = "Updating " + Math.round(pct * 100) + "%";
+      const v = await _version(2500);
+      if (v && v.version !== fromVersion) {
+        _barPct = 1; label = "Updated";
+        el.textContent = "Updated to v" + v.version;
+        if (!HOST.reloadInto(v.version))
+          setStatus("Updated to version " + v.version + ".", "The new engine is running. Restart " + HOST.name + " to load the new panel.", "done");
+        return;
+      }
+    }
+    throw new Error("timed out");
+  } catch (e) {
+    setStatus("Update couldn't finish.", _err(e) + (e.fromUpdater ? "" : ". It may still be running: check again in a minute."), "error");
+    el.textContent = "Update failed, try again";
+    label = "Match"; updateReady = true;
+  } finally {
+    $("run-label").textContent = label;
+    setTimeout(() => { _busy = ""; _barStop(); refreshRun(); }, 1500);
+  }
+}
+async function checkForUpdates() {
+  const el = $("update-link");
+  if (_busy === "update") return;
+  if (updateReady) { updateReady = false; runSelfUpdate(await _installedVersion()); return; }
+  el.textContent = "Checking";
+  try {
+    const pending = await _restartPending();
+    if (pending) return _sayRestart(pending);
+    const local = await _installedVersion(), j = await _latestRelease(true);
+    if (j.version && semverGt(j.version, local)) { el.textContent = "Installing v" + j.version; runSelfUpdate(local); }   // one click installs
+    else el.textContent = "Up to date";
+  } catch (e) { el.textContent = "Check failed"; }
+}
+/* Once per panel open, when the engine answers. */
+async function autoUpdateCheck() {
+  try {
+    const pending = await _restartPending();
+    if (pending) return _sayRestart(pending);
+    const local = await _installedVersion(), j = await _latestRelease(false);
+    if (j && j.version && semverGt(j.version, local)) runSelfUpdate(local);
+  } catch (e) {}
+}
+
+/* ---- the engine ------------------------------------------------------------- */
+function _engineLink(up) {
+  $("engine-link").textContent = up ? "Restart engine" : "Start engine";
+  $("engine-link").className = "link" + (up ? "" : " down");
+  $("engine-dot").className = up ? "up" : "down";
+  $("engine-state").textContent = up ? "Ready" : "Engine is off";
+}
+async function engineControl() {
+  if (_busy) return;
+  _busy = "engine"; refreshRun();
+  try {
+    if (await _version(2500)) {
+      setStatus("Restarting the engine.", "", "busy");
+      let r = null;
+      try { r = await postJSON("/restart", {}, 20000); } catch (e) { r = { error: _err(e) }; }
+      if (!r || !r.ok) return setStatus("The engine could not restart.", (r && r.error) || "It did not answer.", "error");
+      await _sleep(2500);                                                 // let the old engine go first
+    } else {
+      setStatus("Starting the engine.", HOST.startHint || "", "busy");
+      const err = await HOST.startEngine();
+      if (err) return setStatus("The engine could not start.", err + ". Run the colourMatik installer again, or restart the computer.", "error");
+    }
+    for (let i = 0; i < 90; i++) {
+      if (await _version(2000)) { _engineLink(true); setStatus("The engine is running.", "", "done"); loadLibrary(); return; }
+      await _sleep(1000);
+    }
+    _engineLink(false);
+    setStatus("The engine did not start.", "Run the colourMatik installer again, or restart the computer.", "error");
+  } finally { _busy = ""; refreshRun(); }
+}
+
+/* ---- start ------------------------------------------------------------------- */
+$("refAsk").textContent = "Select a " + HOST.item + ", then click here";
+$("srcAsk").textContent = "Select a " + HOST.item + ", then click here";
+$("srcName").textContent = "The " + HOST.item + " to change";
+$("version").textContent = "Version " + LOCAL_VERSION;
+const _on = (id, ev, f) => $(id).addEventListener(ev, f);
+_on("refBtn", "click", captureRef);
+_on("srcBtn", "click", captureSrc);
+_on("lib-save", "click", saveRefToLibrary);
+_on("run", "click", run);
+_on("run-all", "click", matchAll);
+for (const t of ["after", "before", "reference"]) _on("tab-" + t, "click", () => _tab(t));
+for (const k of ["strength"].concat(TRIMS)) { _on(k, "input", () => onAdjust(k)); _on("lab-" + k, "dblclick", () => _resetOne(k)); }
+_on("reset", "click", () => { _resetAdjust(); onAdjust("exposure"); });
+_on("look-scene", "click", () => switchLook("scene"));
+_on("look-grade", "click", () => switchLook("grade"));
+_on("update-link", "click", checkForUpdates);
+_on("engine-link", "click", engineControl);
+_on("review-link", "click", saveForReview);
+_on("review-show", "click", showReviewFolder);
+_on("site-link", "click", () => HOST.openUrl(SITE_URL));
+try { if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("resize", _sizeCards); } catch (e) {}
+_sizeCards();
+refreshRun();
+setStatus("", "Pick the look you want, then the " + HOST.item + " to change.", "idle");
+
+/* The engine needs a moment after login, an install or an update. */
+(async function engineWait() {
+  for (let i = 0; i < 40; i++) {
+    if (await _version(2500)) {
+      _engineLink(true); _sizeCards(); loadLibrary();
+      if (i > 0) setStatus("Ready.", "Pick the look you want, then the " + HOST.item + " to change.", "idle");
+      autoUpdateCheck();
+      return;
+    }
+    if (i === 0) { $("engine-state").textContent = "Starting"; setStatus("The engine is starting.", "This takes up to half a minute after login or an update.", "busy"); }
+    await _sleep(3000);
+  }
+  _engineLink(false);
+  setStatus("The engine is off.", "Click \"Start engine\" below. If that does not help, run the colourMatik installer again.", "error");
+})();

@@ -42,6 +42,85 @@ class MatchResult:
     # What the judge measured on each candidate (name -> naturalness numbers),
     # for the real-footage evaluation sheets.
     judge: dict = field(default_factory=dict)
+    # match_shots(): what the panel tells the user about the match
+    # (kind, confidence, likeness, expected error, the ten controls).
+    info: dict = field(default_factory=dict)
+
+
+# Frames that lie exactly on top of each other (a clip and its graded copy)
+# score 0.99 here, different shots of one set at most 0.8 (scene.registered).
+_SAME_FRAME = 0.95
+# Above this the two frames show the same place; below it they have little in
+# common. The object match leads either way: on unlike shots the look transfer
+# was measured to leave a larger error than doing nothing, so it is only the
+# user's second choice ("Overall look").
+_SAME_PLACE = 0.55
+
+
+def look_lut(src_enc: np.ndarray, tgt_enc: np.ndarray, tf: str = "sRGB", size: int = 65,
+             src_frames: int = 1, tgt_frames: int = 1, seed: int = 0, sample: int = 200_000) -> np.ndarray:
+    """The look transfer (transforms.fit_look) of one pair, as a guarded LUT."""
+    rng = np.random.default_rng(seed)
+    pick = lambda n: rng.choice(n, sample, replace=False) if n > sample else np.arange(n)
+    S, T = src_enc.reshape(-1, 3), tgt_enc.reshape(-1, 3)
+    i, j = pick(len(S)), pick(len(T))
+    fs = ft = None
+    try:
+        from . import faces as fc_mod
+        ms, mt = fc_mod.face_mask(src_enc, src_frames), fc_mod.face_mask(tgt_enc, tgt_frames)
+        fs = ms.reshape(-1)[i] if ms is not None else None
+        ft = mt.reshape(-1)[j] if mt is not None else None
+    except Exception:
+        fs = ft = None
+    f = tf_mod.fit_look(cs.decode(S[i], tf), cs.decode(T[j], tf), skin_src=skin_probability(S[i]), face_src=fs, face_tgt=ft)
+    lut = build_lut(f, size=size, tf=tf)
+    return steep_guard(lut, lut)
+
+
+def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", size: int = 65,
+                src_frames: int = 1, tgt_frames: int = 1, progress=None, seed: int = 0) -> MatchResult:
+    """The match the panels ask for (2.0). It decides by itself what the two
+    clips have in common - nobody is asked "same scene or different scene?":
+
+      same frame  : the frames register exactly (a clip and its graded copy) ->
+                    pixel against pixel, `match(corresponded=True)`
+      scene       : object against object (scene.py); how sure the answer is
+                    goes to the user, because shots that share little can only
+                    be matched roughly
+    The look transfer is always made too, as the second look to choose.
+    """
+    from . import scene
+    p = (lambda f, m: progress(float(f), m)) if progress else (lambda f, m: None)
+    src_enc = np.nan_to_num(np.clip(np.asarray(src_enc, dtype=np.float32), 0.0, 1.0), copy=False)
+    tgt_enc = np.nan_to_num(np.clip(np.asarray(tgt_enc, dtype=np.float32), 0.0, 1.0), copy=False)
+
+    def frames(a, n):
+        h = a.shape[0] // max(1, n)
+        L = [a[k * h:(k + 1) * h] for k in range(n)] if n > 1 and h >= 16 else [a]
+        return [L[k] for k in sorted({len(L) // 6, len(L) // 2, len(L) - 1 - len(L) // 6})]
+    S, T = frames(src_enc, src_frames), frames(tgt_enc, tgt_frames)
+    p(0.05, "Comparing the shots")
+    if len(S) == len(T) == 1 and scene.registered(S[0], T[0]) >= _SAME_FRAME:
+        p(0.20, "Same frame: matching pixel by pixel")
+        res = match(src_enc, tgt_enc, corresponded=True, tf=tf, size=size, seed=seed)
+        res.info = {"kind": "same frame", "confidence": "high", "likeness": 1.0, "expected": 0.5}
+        return res
+    p(0.15, "Finding the same things in both shots")
+    sol = scene.solve([scene.to_display(f, tf) for f in S], [scene.to_display(f, tf) for f in T])
+    p(0.70, "Building the grade")
+    luts = {"scene": scene.controls_lut(sol["controls"], tf, size),
+            "grade": look_lut(src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed)}
+    like, exp = sol["likeness"], sol["expected"]
+    best = "scene"
+    conf = scene.confidence(sol) if like >= _SAME_PLACE else "low"
+    res = MatchResult(method=best, scores={"scene": exp}, lut=luts[best], tf=tf, corresponded=False,
+                      score_metric="expected error, Oklab x100")
+    res.alts = {n: luts[n].astype(np.float32) for n in sorted(luts, key=lambda n: n != best)}
+    res.info = {"kind": best, "confidence": conf, "likeness": round(like, 3), "expected": round(exp, 2),
+                "apart": round(sol["apart"], 2), "alike": like >= _SAME_PLACE,
+                "controls": {k: round(float(v), 3) for k, v in zip(scene.CONTROLS, sol["controls"])}}
+    res.notes.append(f"{best}: the shots are {like:.2f} alike, expected error {exp:.1f}")
+    return res
 
 
 def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True,

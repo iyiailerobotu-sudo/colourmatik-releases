@@ -741,6 +741,13 @@ def test_frame_cap_and_solver():
     full = cmio.extract_frame(d / "uhd.mp4", 0.5, max_side=None)
     diff = abs(float(full.mean()) - float(a.mean()))
     check("area downscale keeps the picture's average", diff < 2e-3, f"(|mean diff| {diff:.5f})")
+    # cinema bars: the frame under the playhead (the panels' normal path) kept
+    # them until 2.0, so a third of every 2.39:1 film counted as "black"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x804:rate=25:duration=1",
+                    "-vf", "pad=1920:1080:0:138:black", "-pix_fmt", "yuv420p", str(d / "bars.mp4")], check=True)
+    b = cmio.load_any(d / "bars.mp4", t=0.5, frames=1)
+    check("cinema bars are left out of the frame under the playhead", 780 <= b.shape[0] <= 804 and b.shape[1] == 1920
+          and b[0].mean() > 0.05 and b[-1].mean() > 0.05, f"(got {b.shape})")
     pooled = cmio.load_any(d / "uhd.mp4", frames=7)
     check("pooled UHD stack is 7 capped frames", pooled.shape[1] == 1920 and pooled.shape[0] % 1080 == 0,
           f"(got {pooled.shape})")
@@ -1139,6 +1146,126 @@ def test_windows_update_log():
         shutil.rmtree(sb, ignore_errors=True)
 
 
+def _room(h=720, w=1280, seed=3):
+    """A drawn room: striped wall, window, lamp, picture, table with things on
+    it, a person. Enough different things to be recognised from two framings."""
+    import cv2
+    rng = np.random.default_rng(seed)
+    a = np.empty((h, w, 3), np.float32)
+    a[:] = np.linspace([.40, .47, .48], [.30, .36, .38], w)[None].astype(np.float32)
+    a[:, ::48] *= 0.93
+    a[int(h * .72):] = [.36, .25, .17]                                        # floor
+    r = lambda x0, y0, x1, y1, c: cv2.rectangle(a, (int(x0 * w), int(y0 * h)), (int(x1 * w), int(y1 * h)), c, -1)
+    e = lambda x, y, rx, ry, c: cv2.ellipse(a, (int(x * w), int(y * h)), (int(rx * w), int(ry * w)), 0, 0, 360, c, -1, cv2.LINE_AA)
+    r(.05, .10, .24, .52, (.86, .80, .68)); r(.07, .13, .14, .30, (.62, .76, .90)); r(.15, .13, .22, .30, (.62, .76, .90)); r(.07, .32, .22, .49, (.55, .70, .84))
+    r(.70, .12, .88, .40, (.30, .20, .12)); r(.72, .15, .86, .37, (.75, .62, .35)); e(.79, .27, .04, .03, (.60, .20, .18))
+    e(.47, .13, .07, .035, (.75, .16, .13)); r(.466, 0, .474, .08, (.1, .1, .1)); e(.47, .165, .05, .012, (.98, .90, .62))   # lamp
+    r(.28, .62, .74, .67, (.55, .36, .20)); r(.31, .67, .33, .95, (.42, .27, .15)); r(.69, .67, .71, .95, (.42, .27, .15))   # table
+    e(.38, .60, .03, .012, (.92, .92, .90)); r(.58, .52, .61, .62, (.20, .42, .24)); e(.66, .59, .015, .018, (.80, .45, .12))
+    r(.43, .40, .55, .62, (.32, .14, .17)); e(.49, .32, .034, .050, (.74, .53, .42)); e(.49, .275, .036, .028, (.16, .11, .08))   # person
+    e(.478, .315, .004, .003, (.1, .08, .07)); e(.502, .315, .004, .003, (.1, .08, .07)); e(.49, .355, .010, .003, (.55, .25, .22))
+    a += cv2.GaussianBlur(rng.normal(0, .05, (h, w, 1)).astype(np.float32), (0, 0), 1.2)[..., None]
+    return np.clip(cv2.GaussianBlur(a, (0, 0), 0.8), 0, 1)
+
+
+def test_scene_match():
+    """2.0's matcher: the same things get the same colour, whatever share of
+    the frame they fill. Statistics matching (1.x) was often worse than
+    doing nothing on real shots of one set, because framing changes shares."""
+    print("\n=== 18. Scene match: object to object, never blotchy ===")
+    from colourmatik import scene as sc
+    from colourmatik.match import match_shots
+    from colourmatik import webapp as W
+    check("the vision model, the network and their licence ship with the engine",
+          sc.available() and (sc._DIR / "LICENSE-dinov2").exists())
+    room = _room()
+    wide, close = room, room[150:560, 380:1110]                               # two framings of one room
+    err = lambda a, b: float(np.linalg.norm(sc.oklab(a) - sc.oklab(b), axis=-1).mean() * 100)
+    dec = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
+    enc = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.maximum(x, 1e-9) ** (1 / 2.4) - .055)
+    grades = {"already matched": lambda x: x,
+              "warmer": lambda x: enc(np.clip(dec(x) * [1.22, 1.0, .78], 0, 1)),
+              "a stop darker": lambda x: enc(dec(x) * .5),
+              "flat": lambda x: .14 + .66 * x,
+              "less colour": lambda x: (x @ [.2126, .7152, .0722])[..., None] * .5 + x * .5}
+    steep = 0.0
+    for name, g in grades.items():
+        t = np.clip(g(close.astype(np.float64)), 0, 1).astype(np.float32)
+        r = match_shots(t, wide, size=33)
+        before, after = err(t, close), err(apply_lut(t, r.lut), close)
+        steep = max(steep, max(float(np.abs(np.diff(r.lut, axis=k)).max()) * 32 for k in range(3)))
+        if name == "already matched":
+            check("a shot that already matches is left alone", after < 2.5, f"(moved by {after:.2f}; the 1.x engine moved real ones by 3.7)")
+        else:
+            check(f"{name}: comes back to the reference", after < 0.62 * before and r.method == "scene", f"({before:.2f} -> {after:.2f})")
+    check("a ten-number grade is smooth everywhere: it cannot paint blotches", steep < 12, f"(steepest {steep:.1f}x)")
+    t = np.clip(grades["warmer"](room.astype(np.float64)), 0, 1).astype(np.float32)
+    r = match_shots(t, room, size=33)
+    check("a clip and its graded copy are recognised and matched pixel by pixel", r.info["kind"] == "same frame" and err(apply_lut(t, r.lut), room) < 0.6,
+          f"({r.info['kind']}, {err(t, room):.2f} -> {err(apply_lut(t, r.lut), room):.2f})")
+    check("two framings of one room are NOT called the same frame", sc.registered(close, wide) < .6 and sc.registered(close, room[170:580, 420:1150]) < .8)
+    for tf in ("SLog3", "LogC4"):
+        I = sc.controls_lut(np.zeros(10), tf, 17); ax = np.linspace(0, 1, 17)
+        check(f"{tf}: doing nothing changes nothing", np.abs(I - np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1)).max() < 1e-3)
+    a = np.random.default_rng(0).random((500, 3))
+    ups = {k: sc.apply_trims(a * .6 + .1, {k: 50}) for k in sc.TRIMS}; base = a * .6 + .1; Y = lambda x: (x @ [.2126, .7152, .0722]).mean()
+    check("corrections do what their names say", Y(ups["exposure"]) > Y(base) and (ups["temperature"] - base)[:, 0].mean() > 0 > (ups["temperature"] - base)[:, 2].mean()
+          and (ups["tint"] - base)[:, 1].mean() < 0 and ups["contrast"].std() > base.std() and np.ptp(ups["saturation"], axis=1).mean() > np.ptp(base, axis=1).mean()
+          and np.allclose(sc.apply_trims(base, {}), base))
+    # the panel's path: cards, match, live correction, slot
+    import tempfile, shutil
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    d = Path(tempfile.mkdtemp()); saved = W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX, W._MATCH_LOG, W._install_lut
+    W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX, W._MATCH_LOG, W._install_lut = d / "s", d / "s/.next", d / "s/slots.jsonl", d / "m.log", lambda *a, **k: None
+    try:
+        c = TestClient(W.app)
+        for n, im in (("wide.png", wide), ("close.png", grades["warmer"](close))):
+            Image.fromarray((np.clip(im, 0, 1) * 255 + .5).astype("uint8")).save(d / n)
+        f = c.post("/frame", json={"path": str(d / "close.png")}).json()
+        im = Image.open(__import__("io").BytesIO(__import__("base64").b64decode(f["img"].split(",")[1])))
+        check("/frame: the card picture is always 16:9", f["ok"] and im.size == (480, 270))
+        j = c.post("/match_paths", json={"source_path": str(d / "close.png"), "reference_path": str(d / "wide.png"), "mode": "same"}).json()
+        check("an older panel's \"Same scene\" no longer compares different framings pixel by pixel", j["ok"] and j["method"] == "scene" and not j["corresponded"],
+              f"({j.get('method')}, {j.get('info', {}).get('confidence')})")
+        check("the panel gets before / after / reference, a confidence and both looks", all(str(j["views"][k]).startswith("data:image") for k in ("before", "after", "reference"))
+              and j["info"]["confidence"] in ("high", "medium", "low") and [l["key"] for l in j["looks"]] == ["scene", "grade"])
+        dry = c.post("/effect_lut", json={"rid": j["rid"], "trims": {"exposure": 40}, "dry": True}).json()
+        n0 = len(list((d / "s").glob("slot_*.cube"))) if (d / "s").exists() else 0
+        wet = c.post("/effect_lut", json={"rid": j["rid"], "trims": {"exposure": 40}}).json()
+        check("dragging a slider shows the result without writing a slot; resting writes one", dry["after"].startswith("data:image") and n0 == 0 and wet["ok"]
+              and len(list((d / "s").glob("slot_*.cube"))) == 1 and wet["after"] == dry["after"])
+        bad = c.post("/effect_lut", json={"rid": j["rid"], "trims": {"exposure": "NaN", "nonsense": 5}}).json()
+        check("a broken slider value is ignored, not baked into the look", bad["ok"] and bad["after"] == j["views"]["after"])
+        real, sc.solve = sc.solve, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no vision model here"))
+        try:
+            with __import__("contextlib").redirect_stderr(__import__("io").StringIO()):
+                k = c.post("/match_paths", json={"source_path": str(d / "close.png"), "reference_path": str(d / "wide.png"), "mode": "auto"}).json()
+        finally:
+            sc.solve = real
+        check("if the vision model cannot run there is still a match, and the panel is told", k["ok"] and k["info"]["kind"] == "classic"
+              and k["info"]["confidence"] == "low" and "simpler method" in k["info"]["notice"])
+    finally:
+        W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX, W._MATCH_LOG, W._install_lut = saved
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_panels():
+    print("\n=== 19. Panels: one source, two hosts ===")
+    import re, subprocess
+    root = Path(__file__).resolve().parents[1]
+    r = subprocess.run([sys.executable, str(root / "panel/build.py"), "--check"], capture_output=True, text=True)
+    check("built panels, manifests and colourMatik.ccx match panel/ and version.json", r.returncode == 0, r.stdout.strip())
+    page, core = (root / "panel/index.html").read_text(encoding="utf-8"), (root / "panel/core.js").read_text(encoding="utf-8")
+    ids, used = set(re.findall(r'id="([\w-]+)"', page)), set(re.findall(r'\$\("([\w-]+)"\)', core)) | set(re.findall(r'_(?:on|show)\("([\w-]+)",', core))
+    check("every element the logic uses exists on the page", used <= ids, str(sorted(used - ids)))
+    css = page[page.index("<style>"):page.index("</style>")]
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    check("no CSS that Premiere's UXP ignores (grid, gap, aspect-ratio, shadows)", not re.search(r"\bgrid\b|\bgap\s*:|aspect-ratio|box-shadow", css))
+    text = re.sub(r"<style>.*?</style>|<[^>]+>", " ", page, flags=re.S)
+    check("the panel speaks English and asks for no scene type", not re.search(r"[çğışöüÇĞİŞÖÜ]", text + core) and "Same scene" not in page)
+
+
 if __name__ == "__main__":
     test_accuracy()
     test_distribution()
@@ -1158,6 +1285,8 @@ if __name__ == "__main__":
     test_review_and_restart()
     test_bundled_runtime()
     test_face_anchor()
+    test_scene_match()
+    test_panels()
     print("\n" + ("=" * 48))
     if FAILS:
         print(f"FAILED: {len(FAILS)} -> {FAILS}")
