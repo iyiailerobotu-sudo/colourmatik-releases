@@ -28,12 +28,15 @@ prog() { echo "$1|$2|$3" > "$PROGRESS"; chmod 666 "$PROGRESS" 2>/dev/null || tru
 # the app must never sit on a frozen bar with nothing actually running.
 on_exit() {
   code=$?
+  [ "$code" -ne 0 ] && [ -n "${DEST:-}" ] && put_back
+  /bin/rm -rf "${NEW:-/nonexistent}" "${SRC:-/nonexistent}" 2>/dev/null
   if [ "$code" -ne 0 ] && ! /usr/bin/grep -q '^FAIL' "$PROGRESS" 2>/dev/null; then
     prog FAIL 0 "install stopped unexpectedly (code $code) — see /tmp/colourMatik-install.log"
   fi
 }
 trap on_exit EXIT
 
+PANEL_FAILED=""
 prog 2 5 "Starting…"
 
 CONSOLE_USER="$(/usr/bin/stat -f%Su /dev/console)"
@@ -47,6 +50,14 @@ echo "user=$CONSOLE_USER uid=$USER_UID home=$USER_HOME"
 asuser() { /bin/launchctl asuser "$USER_UID" /usr/bin/sudo -u "$CONSOLE_USER" "$@"; }
 notify() { asuser /usr/bin/osascript -e "display notification \"$1\" with title \"colourMatik\"" >/dev/null 2>&1 || true; }
 fail()   { echo "FAIL: $1"; prog FAIL 0 "$1"; notify "Install failed — $1"; exit 1; }
+# The previous install waits in $PREV until the new engine is set up: an
+# install that stops half way (disk full, a broken download) puts it back.
+PREV="$USER_HOME/.colourMatik-previous"
+put_back() {
+  [ -d "$PREV" ] || return 0
+  echo "Putting the previous version back."
+  /bin/rm -rf "$DEST" && /bin/mv "$PREV" "$DEST"
+}
 
 # 0) unpack the program this installer carries (as the user). It sits next to
 #    this script inside the app: Contents/Resources/payload.zip -> colourMatik/
@@ -76,10 +87,9 @@ SUPPORT="$USER_HOME/Library/Application Support/colourMatik"
 if [ -f "$DEST/matches.log" ] && [ ! -f "$SUPPORT/matches.log" ]; then
   asuser /bin/mkdir -p "$SUPPORT" && asuser /bin/cp -p "$DEST/matches.log" "$SUPPORT/matches.log" || true
 fi
-/bin/rm -rf "$DEST"; /bin/mkdir -p "$DEST"
-/usr/bin/ditto "$INNER" "$DEST"
-/usr/sbin/chown -R "$CONSOLE_USER" "$DEST"
-/usr/bin/xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+NEW="$USER_HOME/.colourMatik-new"                     # complete and checked before it replaces anything
+/bin/rm -rf "$NEW"
+/usr/bin/ditto "$INNER" "$NEW" && [ -f "$NEW/version.json" ] || fail "could not write to $USER_HOME — is the disk full?"
 
 # 2) Python 3.11+ — the ONLY prerequisite. If missing, install the official
 #    python.org package: we are root, so `installer` runs silently and
@@ -105,11 +115,19 @@ if [ -n "$USE_RT" ]; then
   echo "Unpacking the engine's own Python…"
   /bin/cp "$RTZIP" "$SRC/runtime.zip" && /usr/sbin/chown "$CONSOLE_USER" "$SRC/runtime.zip" \
     || fail "could not read the engine inside the installer — move colourMatik Installer to Applications and open it again"
-  asuser /usr/bin/ditto -x -k "$SRC/runtime.zip" "$DEST" || fail "could not unpack the engine"
+  /usr/sbin/chown "$CONSOLE_USER" "$NEW"
+  asuser /usr/bin/ditto -x -k "$SRC/runtime.zip" "$NEW" || fail "could not unpack the engine — is the disk full?"
   /bin/rm -f "$SRC/runtime.zip"
-  /usr/bin/xattr -dr com.apple.quarantine "$DEST/runtime" 2>/dev/null || true
-  [ -x "$DEST/runtime/bin/python3" ] || fail "the engine's Python is missing after unpacking"
-elif ! have_py; then
+  /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+  [ -x "$NEW/runtime/bin/python3" ] || fail "the engine's Python is missing after unpacking"
+  # Its packages are built for recent systems. On an older macOS they do not
+  # load: then take the packages made for that system from the internet instead.
+  if ! asuser "$NEW/runtime/bin/python3" -c 'import fastapi, uvicorn, numpy, scipy, cv2, colour, imageio_ffmpeg, PIL'; then
+    echo "The bundled engine does not start on macOS $(/usr/bin/sw_vers -productVersion) — downloading one that does."
+    /bin/rm -rf "$NEW/runtime"; USE_RT=""
+  fi
+fi
+if [ -z "$USE_RT" ] && ! have_py; then
   prog 13 30 "Installing Python (official package)…"
   echo "Installing Python 3.11 from python.org…"
   PYPKG="/tmp/colourMatik-python311.pkg"
@@ -118,6 +136,11 @@ elif ! have_py; then
   /bin/rm -f "$PYPKG"
 fi
 [ -n "$USE_RT" ] || have_py || fail "Python 3.11 not available after install"
+/usr/sbin/chown -R "$CONSOLE_USER" "$NEW"
+/usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+/bin/rm -rf "$PREV"
+if [ -e "$DEST" ]; then /bin/mv "$DEST" "$PREV" || fail "could not replace the previous version"; fi
+/bin/mv "$NEW" "$DEST" || fail "could not put the new version in place"
 
 # 3) Full engine setup + AI (as the user). setup.sh finds Python itself and
 #    refines progress (32 -> 84) via COLOURMATIK_PROGRESS.
@@ -125,9 +148,10 @@ PYPATHS="/Library/Frameworks/Python.framework/Versions/3.11/bin:/usr/local/bin:/
 prog 32 42 "Setting up the engine…"
 echo "Running engine setup (venv, deps, AI models)…"
 asuser /bin/bash -c "cd '$DEST' && COLOURMATIK_PROGRESS='$PROGRESS' PATH=\"$PYPATHS:\$PATH\" ./setup.sh" || fail "engine setup failed"
+/bin/rm -rf "$PREV"
 prog 86 90 "Installing the Premiere panel…"
 echo "Installing the Premiere panel…"
-asuser /bin/bash -c "cd '$DEST' && PATH=\"$PYPATHS:\$PATH\" ./install-panel.sh" || echo "WARN: panel install returned non-zero"
+asuser /bin/bash -c "cd '$DEST' && PATH=\"$PYPATHS:\$PATH\" ./install-panel.sh" || { PANEL_FAILED=1; echo "WARN: panel install returned non-zero"; }
 
 # 4) native effect -> Premiere (shared MediaCore) AND After Effects (its own
 #    Plug-Ins folder — AE does NOT load effects from MediaCore). We are root here.
@@ -259,8 +283,8 @@ subprocess.Popen([sys.executable, "-u", "-m", "colourmatik.webapp"], stdin=subpr
   fi
 fi
 
-# clean up the unpacked copy
-/bin/rm -rf "$SRC" 2>/dev/null || true
+# Never "done" without the panel: it is the only part people see.
+[ -z "$PANEL_FAILED" ] || fail "everything is installed except the Premiere panel — see $LOG"
 
 echo "== colourMatik install done $(date) =="
 prog 100 100 "done"

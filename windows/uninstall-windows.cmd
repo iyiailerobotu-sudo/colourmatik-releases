@@ -14,16 +14,19 @@ rem Remove via Adobe's plugin agent first (that is how it was installed), then
 rem clear any developer-mode copy left in Plugins\External.
 for %%R in ("%ProgramFiles%" "%ProgramFiles(x86)%") do (
   if exist "%%~R\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" (
-    "%%~R\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" /remove com.colourmatik.panel >nul 2>&1
+    "%%~R\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" /remove colourMatik >nul 2>&1
   )
 )
 for /d %%D in ("%APPDATA%\Adobe\UXP\Plugins\External\com.colourmatik.panel_*") do rmdir /s /q "%%D" 2>nul
-powershell -NoProfile -Command "$r=Join-Path $env:APPDATA 'Adobe\UXP\PluginsInfo\v1\premierepro.json'; if(Test-Path $r){$j=Get-Content $r -Raw|ConvertFrom-Json; $j.plugins=@($j.plugins|Where-Object{$_.pluginId -ne 'com.colourmatik.panel'}); ($j|ConvertTo-Json -Depth 8 -Compress)|Set-Content -Encoding UTF8 $r}"
+powershell -NoProfile -Command "$r=Join-Path $env:APPDATA 'Adobe\UXP\PluginsInfo\v1\premierepro.json'; if(Test-Path $r){$j=Get-Content $r -Raw -Encoding UTF8|ConvertFrom-Json; $j.plugins=@($j.plugins|Where-Object{$_.pluginId -ne 'com.colourmatik.panel'}); [IO.File]::WriteAllText($r,($j|ConvertTo-Json -Depth 10),(New-Object Text.UTF8Encoding $false))}"
 echo ==^> Removing the native effect + After Effects copies (needs admin)...
-powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','%~dp0uninstall-effect-admin.ps1'"
+powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',([char]34+'%~dp0uninstall-effect-admin.ps1'+[char]34)"
 echo ==^> Removing the After Effects CEP panel...
 rmdir /s /q "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik" 2>nul
-echo ==^> Removing the support folder...
-rmdir /s /q "%APPDATA%\colourMatik" 2>nul
+rem The looks stay: a saved project points at its slot file, and a clip whose file
+rem is gone shows no grade at all - also after installing colourMatik again.
+echo ==^> Removing logs and temporary files (your looks stay)...
+if exist "%APPDATA%\colourMatik" powershell -NoProfile -Command "Get-ChildItem -Force (Join-Path $env:APPDATA 'colourMatik') | Where-Object { $_.Name -notlike 'slot_*.cube' -and @('slots.jsonl','.next_slot','library') -notcontains $_.Name } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
+rmdir "%APPDATA%\colourMatik" 2>nul
 echo Done. Restart Premiere Pro to finish. (The colourMatik app folder was left in place.)
 pause

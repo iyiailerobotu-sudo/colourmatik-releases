@@ -91,8 +91,15 @@ function Phase-Code {
             $oldId = ((Get-Content (Join-Path $rtDst "RUNTIME_ID") -Raw -ErrorAction SilentlyContinue) + "").Trim()
             if ($newId -ne $oldId -or -not (Test-Path (Join-Path $rtDst "python.exe"))) {
                 Write-Host "==> Placing the engine's Python ($newId)"
-                if (Test-Path $rtDst) { Remove-Item $rtDst -Recurse -Force }
-                Copy-Item $rtSrc $rtDst -Recurse -Force
+                # beside the old one first, then swapped: see switch-runtime.ps1
+                foreach ($d in @("$rtDst.new", "$rtDst.old")) { if (Test-Path $d) { Remove-Item $d -Recurse -Force } }
+                Copy-Item $rtSrc "$rtDst.new" -Recurse -Force
+                for ($i = 0; Test-Path $rtDst; $i++) {
+                    try { Rename-Item $rtDst "runtime.old" }
+                    catch { if ($i -ge 15) { throw "The old engine is still in use. Restart Windows and run Setup again." }; Start-Sleep 1 }
+                }
+                Rename-Item "$rtDst.new" "runtime"
+                Remove-Item "$rtDst.old" -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -108,7 +115,7 @@ function Phase-Code {
 
 function Phase-Engine {
     Set-Location $InstallDir
-    Write-Host "==> Setting up the engine (its Python packages download on the first run)"
+    Write-Host "==> Setting up the engine"
     powershell -NoProfile -ExecutionPolicy Bypass -File "$InstallDir\windows\setup.ps1"
     if ($LASTEXITCODE -ne 0) { throw "engine setup failed" }
 }
@@ -173,7 +180,7 @@ switch ($Phase) {
         Write-Host ""
         Write-Host "==> All done!"
         Write-Host "    Final step: RESTART Premiere Pro, then open  Window > UXP Plugins > colourMatik."
-        Write-Host "    Pick a REFERENCE clip and a TARGET clip, choose Accurate or Cinematic AI, and Match & Apply."
+        Write-Host "    Pick a REFERENCE clip and a TARGET clip, and click Match."
         Write-Host ""
         if ([Environment]::UserInteractive -and -not $env:COLOURMATIK_SILENT) {
             try { Read-Host "Press Enter to close" } catch {}

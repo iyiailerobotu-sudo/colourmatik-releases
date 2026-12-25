@@ -42,7 +42,13 @@ jobs:
       - name: Test the install (silent, offline runtime)
         if: ${{ inputs.test_install }}
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_setup_test.ps1 -Setup windows\setup\colourMatik-windows-setup.exe
+        run: |
+          # the 1.8.4 program, to update from (its commit is in this repository)
+          git fetch --quiet --depth 1 origin a65921afb9fc32d28a043694039451607d74be97
+          git archive --format=zip -o "$env:TEMP\old184.zip" FETCH_HEAD
+          Expand-Archive "$env:TEMP\old184.zip" "$env:TEMP\old184" -Force
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_setup_test.ps1 -Setup windows\setup\colourMatik-windows-setup.exe -Old184 "$env:TEMP\old184"
+          exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@v4
         with:

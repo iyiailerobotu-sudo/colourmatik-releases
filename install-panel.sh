@@ -24,7 +24,10 @@ cp "$REG" "$REG.colourmatik-backup"
 # refused to show it. Derive folder + registry entry from the manifest so they
 # can never drift apart again.
 mkdir -p "$EXT"
-python3 - "$SRC" "$EXT" "$REG" <<'PY'
+# The engine's own Python first: on a Mac without Apple's developer tools
+# "python3" is a placeholder that opens a download dialog and fails.
+PY="$DIR/.venv/bin/python"; [ -x "$PY" ] || PY="$DIR/runtime/bin/python3"; [ -x "$PY" ] || PY=python3
+"$PY" - "$SRC" "$EXT" "$REG" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 

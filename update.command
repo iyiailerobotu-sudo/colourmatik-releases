@@ -76,7 +76,8 @@ if [ -n "$RTZIP" ] && [ "$(uname -m)" = "arm64" ]; then
     ditto -x -k "$RTZIP" "$DIR/runtime.new" || fail "could not unpack the engine's Python"
     [ -x "$DIR/runtime.new/runtime/bin/python3" ] || fail "the engine's Python is incomplete"
     if [ -d "$DIR/runtime" ]; then mv "$DIR/runtime" "$DIR/runtime.old"; fi
-    mv "$DIR/runtime.new/runtime" "$DIR/runtime" || fail "could not put the engine's Python in place"
+    mv "$DIR/runtime.new/runtime" "$DIR/runtime" \
+      || { [ -d "$DIR/runtime.old" ] && mv "$DIR/runtime.old" "$DIR/runtime"; fail "could not put the engine's Python in place"; }
     rm -rf "$DIR/runtime.new" "$DIR/runtime.old"
   fi
 fi
@@ -87,7 +88,7 @@ echo "${B}==> Refreshing engine + AI...${N}"
 ./setup.sh || fail "engine setup failed - see update.log"
 prog 75 "Reinstalling the panels"
 echo "${B}==> Reinstalling panel + effect...${N}"
-./install-panel.sh  >/dev/null 2>&1 || true
+./install-panel.sh || echo "WARNING: the Premiere panel was not updated (see above)"
 # The AE (CEP) panel is per-user — refresh it DIRECTLY. install-effect.sh also
 # copies it, but that script needs sudo for the effect first and a silent
 # background run has no way to ask for a password, so it can bail before the

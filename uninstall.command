@@ -13,7 +13,9 @@ say "Removing the Premiere panel..."
 rm -rf "$HOME/Library/Application Support/Adobe/UXP/Plugins/External/"com.colourmatik.panel_*
 REG="$HOME/Library/Application Support/Adobe/UXP/PluginsInfo/v1/premierepro.json"
 if [ -f "$REG" ]; then
-  python3 - "$REG" <<'PY' 2>/dev/null || true
+  DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  PY="$DIR/.venv/bin/python"; [ -x "$PY" ] || PY="$DIR/runtime/bin/python3"; [ -x "$PY" ] || PY=python3
+  "$PY" - "$REG" <<'PY' 2>/dev/null || true
 import json,sys
 r=sys.argv[1]; d=json.load(open(r))
 d["plugins"]=[p for p in d.get("plugins",[]) if p.get("pluginId")!="com.colourmatik.panel"]
@@ -37,9 +39,16 @@ done
 say "Removing the After Effects CEP panel..."
 rm -rf "$HOME/Library/Application Support/Adobe/CEP/extensions/com.catheadai.colourmatik"
 
-say "Removing the colourMatik support folder..."
-rm -rf "$HOME/Library/Application Support/colourMatik"
+# The looks stay: a saved project points at its slot file, and a clip whose file
+# is gone shows no grade at all - also after installing colourMatik again.
+say "Removing logs and temporary files (your looks stay)..."
+SUPPORT="$HOME/Library/Application Support/colourMatik"
+if [ -d "$SUPPORT" ]; then
+  find "$SUPPORT" -mindepth 1 -maxdepth 1 ! -name 'slot_*.cube' ! -name 'slots.jsonl' ! -name '.next_slot' ! -name 'library' -exec rm -rf {} +
+  rmdir "$SUPPORT" 2>/dev/null || true
+fi
 
 echo
 echo "Done. Restart Premiere Pro to finish. (The colourMatik app folder was left in place.)"
+[ -d "$SUPPORT" ] && echo "The looks your projects use were kept in: $SUPPORT"
 [ -t 0 ] && { printf "(press any key)"; read -rn1 _; echo; } || true

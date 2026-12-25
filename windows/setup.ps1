@@ -59,7 +59,17 @@ if (Test-Path $rtPy) {
         Set-Content ".venv.new\RUNTIME_ID" $want -Encoding ascii -NoNewline
         # a folder whose files are in use cannot be renamed: then nothing changed
         if (Test-Path ".venv") { Rename-Item ".venv" ".venv.old" }
-        Rename-Item ".venv.new" ".venv"
+        # antivirus can hold the freshly written folder for a moment
+        for ($i = 0; -not (Test-Path ".venv"); $i++) {
+            try { Rename-Item ".venv.new" ".venv" }
+            catch {
+                if ($i -ge 15) {
+                    if (Test-Path ".venv.old") { Rename-Item ".venv.old" ".venv" }
+                    throw "Could not put the engine environment in place ($_)."
+                }
+                Start-Sleep 1
+            }
+        }
         Remove-Item ".venv.old" -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host "==> Engine environment ready (bundled runtime, nothing downloaded)."
         Warm-Up $venvPy

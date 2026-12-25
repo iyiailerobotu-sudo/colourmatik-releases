@@ -5,7 +5,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_setup_test.ps1 -Setup <colourMatik-windows-setup.exe>
 # Installs into the real user profile and uses port 8765: a clean machine only
 # (.github/workflows/windows-setup.yml runs it on a fresh runner, by hand).
-param([Parameter(Mandatory = $true)][string]$Setup)
+param([Parameter(Mandatory = $true)][string]$Setup, [string]$Old184 = "")
 $ErrorActionPreference = "Stop"
 $script:fails = 0
 function Check($name, $ok, $detail = "") {
@@ -56,6 +56,14 @@ $t0 = Get-Date
 try { $m = Invoke-RestMethod "http://127.0.0.1:8765/match_paths" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 120 } catch { $m = $null; Write-Host $_ }
 Check "a match on this machine recognises the things in both shots" ($m -and $m.ok -and $m.method -eq "scene") ("({0}, {1}, {2:N1} s)" -f $m.method, $m.info.confidence, ((Get-Date) - $t0).TotalSeconds)
 
+# what a 1.8.4 PC does with this Setup: its own, older unpacking script (the
+# workflow puts the 1.8.4 program in $Old184)
+if ($Old184 -and (Test-Path (Join-Path $Old184 "windows\fetch-latest.ps1"))) {
+    & (Join-Path $Old184 "windows\fetch-latest.ps1") -Dest $Old184 -SetupExe $Setup
+    $ov = (Get-Content (Join-Path $Old184 "version.json") -Raw | ConvertFrom-Json).version
+    Check "1.8.4's own updater takes the new program out of this Setup" ($ov -eq $want -and (Test-Path (Join-Path $Old184 "colourmatik\scene.py"))) "(version $ov)"
+} else { Check "the 1.8.4 program is here to update from" $false "($Old184)" }
+
 # an update with the same runtime: the program is refreshed, the runtime left alone
 $marker = Join-Path $inst "runtime\keep.marker"; Set-Content $marker "x"
 & (Join-Path $inst "windows\fetch-latest.ps1") -Dest $inst -SetupExe $Setup
@@ -67,14 +75,52 @@ Set-Content (Join-Path $inst "runtime\RUNTIME_ID") "older-runtime" -Encoding asc
 & (Join-Path $inst "windows\fetch-latest.ps1") -Dest $inst -SetupExe $Setup
 Check "a changed runtime is staged as runtime.new while the engine runs" (Test-Path (Join-Path $inst "runtime.new\python.exe"))
 StopEngine
+# antivirus holds one file of the old runtime: nothing may be lost
+$held = [IO.File]::Open((Join-Path $inst "runtime\LICENSE.txt"), "OpenOrCreate", "Read", "None")
+$n0 = @(Get-ChildItem (Join-Path $inst "runtime") -Recurse -File).Count
+powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $inst "windows\switch-runtime.ps1")
+$n1 = @(Get-ChildItem (Join-Path $inst "runtime") -Recurse -File -ErrorAction SilentlyContinue).Count
+$held.Close()
+Check "a locked file during the switch leaves the old runtime whole" ($n1 -eq $n0 -and (Test-Path (Join-Path $inst "runtime.new\python.exe"))) "($n0 files before, $n1 after)"
 & (Join-Path $inst "windows\switch-runtime.ps1")
 $rtId2 = ((Get-Content (Join-Path $inst "runtime\RUNTIME_ID") -Raw) + "").Trim()
 $venvId2 = ((Get-Content (Join-Path $inst ".venv\RUNTIME_ID") -Raw -ErrorAction SilentlyContinue) + "").Trim()
 Check "after the engine stops, the new runtime is in place and .venv moved onto it" (
     $rtId2 -eq $rtId -and $venvId2 -eq $rtId -and -not (Test-Path (Join-Path $inst "runtime.new")) -and -not (Test-Path $marker)) "(runtime $rtId2, venv $venvId2)"
-Start-Process wscript -ArgumentList ('"' + (Join-Path $inst "windows\engine-hidden.vbs") + '"') -WindowStyle Hidden
+$menu = Join-Path ([Environment]::GetFolderPath("Programs")) "colourMatik Engine.lnk"
+Check "Setup made the Start menu entry the panel points at" (Test-Path $menu)
+Remove-Item $menu -Force -ErrorAction SilentlyContinue
+function StartKeeper { Start-Process wscript -ArgumentList ('"' + (Join-Path $inst "windows\engine-hidden.vbs") + '"') -WindowStyle Hidden }
+StartKeeper
 $v = WaitAnswer 150
 Check "the engine starts again on the switched runtime" ($v -eq $want) "(version $v)"
+Check "the keeper puts a missing Start menu entry back" (Test-Path $menu)
+StopEngine
+
+# an engine that cannot start: its keeper waits longer and longer between tries,
+# and must still leave at once when Setup or the updater asks
+$app = Join-Path $inst "colourmatik\webapp.py"
+Rename-Item $app "webapp.off"
+StartKeeper
+Start-Sleep 28
+New-Item -ItemType File -Force -Path (Join-Path $env:APPDATA "colourMatik\keeper.stop") | Out-Null
+Start-Sleep 5
+Check "a keeper that is waiting leaves within seconds" (@(Keepers).Count -eq 0) "($(@(Keepers).Count) keepers)"
+Rename-Item (Join-Path $inst "colourmatik\webapp.off") "webapp.py"
+
+# uninstalling keeps the looks saved projects point at, and other makers' panels
+$data = Join-Path $env:APPDATA "colourMatik"
+Set-Content (Join-Path $data "slot_7.cube") "x"; Set-Content (Join-Path $data "update.log") "x"
+$reg = Join-Path $env:APPDATA "Adobe\UXP\PluginsInfo\v1\premierepro.json"
+New-Item -ItemType Directory -Force -Path (Split-Path $reg) | Out-Null
+$oe = [string][char]0xD6 + "ther"
+[IO.File]::WriteAllText($reg, ('{"plugins":[{"pluginId":"other.vendor","name":"' + $oe + '"},{"pluginId":"com.colourmatik.panel","name":"colourMatik"}]}'), (New-Object Text.UTF8Encoding $false))
+$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+cmd /c "`"$inst\windows\uninstall-windows.cmd`" < nul" 2>&1 | Out-Null
+$ErrorActionPreference = $old
+Check "uninstalling keeps the looks and removes the rest" ((Test-Path (Join-Path $data "slot_7.cube")) -and -not (Test-Path (Join-Path $data "update.log")) -and -not (Test-Path $menu)) "($((Get-ChildItem $data -Force | ForEach-Object Name) -join ', '))"
+$bytes = [IO.File]::ReadAllBytes($reg); $txt = [Text.Encoding]::UTF8.GetString($bytes)
+Check "uninstalling leaves other panels registered, in a file Premiere can read" ($bytes[0] -eq 123 -and $txt.Contains($oe) -and -not $txt.Contains("com.colourmatik.panel")) $txt
 
 StopEngine
 if ($script:fails) { Write-Host "FAILED: $($script:fails)"; exit 1 }

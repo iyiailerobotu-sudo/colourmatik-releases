@@ -14,7 +14,7 @@
 ' diag) first writes keeper.stop: the keeper then leaves instead of starting the
 ' engine again, and the next keeper to take the lock removes the file.
 Option Explicit
-Dim sh, fso, root, logDir, dataDir, lockPath, stopPath, py, cmd, lock, i, t0, ranFor, pause
+Dim sh, fso, root, logDir, dataDir, lockPath, stopPath, py, cmd, lock, i, t0, ranFor, pause, menu, lnk
 
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -48,6 +48,20 @@ If fso.FileExists(stopPath) Then fso.DeleteFile stopPath, True
 Err.Clear
 On Error GoTo 0
 
+' "Start engine" in Premiere's panel points at this Start menu entry. Setup makes
+' it; an install that came here through updates (1.8.4 and older) never had it.
+On Error Resume Next
+menu = sh.SpecialFolders("Programs") & "\colourMatik Engine.lnk"
+If Not fso.FileExists(menu) Then
+  Set lnk = sh.CreateShortcut(menu)
+  lnk.TargetPath = WScript.ScriptFullName
+  lnk.WorkingDirectory = root
+  lnk.Description = "Start the colourMatik engine"
+  lnk.Save
+End If
+Err.Clear
+On Error GoTo 0
+
 pause = 3
 Do
   If fso.FileExists(stopPath) Then Exit Do
@@ -55,7 +69,7 @@ Do
   If EngineAnswers() Then
     ' Another engine is serving (one started by hand in a console, or by an
     ' updater older than 1.8.5): watch it, and take over when it is gone.
-    WScript.Sleep 15000
+    Rest 15
   Else
     t0 = Timer
     sh.Run cmd, 0, True                               ' returns when the engine stops
@@ -70,11 +84,21 @@ Do
       pause = pause * 2
       If pause > 300 Then pause = 300
     End If
-    WScript.Sleep pause * 1000
+    Rest pause
   End If
 Loop
 lock.Close
 WScript.Quit 0
+
+' Wait, but notice keeper.stop within a second: a keeper that slept through it
+' (up to 5 minutes) outlived the new one's wait for the lock, then left as well.
+Sub Rest(seconds)
+  Dim n
+  For n = 1 To seconds
+    If fso.FileExists(stopPath) Then Exit Sub
+    WScript.Sleep 1000
+  Next
+End Sub
 
 Function EngineAnswers()
   Dim x

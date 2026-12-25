@@ -6,13 +6,26 @@ $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
 $new = Join-Path $Root "runtime.new"
 if (Test-Path (Join-Path $new "python.exe")) {
-    # the engine's files can stay locked for a moment after it is killed
-    for ($i = 0; $i -lt 15; $i++) {
-        try { if (Test-Path "runtime") { Remove-Item "runtime" -Recurse -Force }; break } catch { Start-Sleep 1 }
+    # The old one is moved aside whole, never deleted in place: a rename either
+    # works or changes nothing, while a delete that met a locked file half way
+    # left an engine that could not start. Files can stay locked for a moment
+    # after the engine is killed, so try for a while.
+    if (Test-Path "runtime.old") { Remove-Item "runtime.old" -Recurse -Force -ErrorAction SilentlyContinue }
+    $moved = $false
+    for ($i = 0; $i -lt 15 -and -not $moved; $i++) {
+        try {
+            if ((Test-Path "runtime") -and -not (Test-Path "runtime.old")) { Rename-Item "runtime" "runtime.old" }
+            if (-not (Test-Path "runtime")) { Rename-Item $new "runtime"; $moved = $true }
+        } catch { Start-Sleep 1 }
     }
-    if (Test-Path "runtime") { Write-Host "==> The old engine runtime is still in use - keeping it this time."; exit 0 }
-    Rename-Item $new "runtime"
-    Write-Host "==> Engine runtime updated"
+    if ($moved) {
+        Remove-Item "runtime.old" -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "==> Engine runtime updated"
+    } else {
+        if (-not (Test-Path "runtime") -and (Test-Path "runtime.old")) { Rename-Item "runtime.old" "runtime" }
+        Write-Host "==> The old engine runtime is still in use - keeping it this time."
+        exit 0
+    }
 }
 if (Test-Path "runtime\python.exe") {
     & (Join-Path $Root "windows\setup.ps1")

@@ -151,7 +151,7 @@ function Remove-StaleColourMatik {
     if (Test-Path $regDir) {
         Get-ChildItem $regDir -Filter "*.json" -ErrorAction SilentlyContinue | ForEach-Object {
             try {
-                $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
+                $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
                 if ($j.plugins) {
                     $keep = @($j.plugins | Where-Object {
                         -not ($_.pluginId -eq $PluginId -and $_.versionString -ne $Version)
@@ -178,7 +178,7 @@ function Remove-StaleColourMatik {
         if (-not (Test-Path $sysReg)) { continue }
         Get-ChildItem $sysReg -Filter "*.json" -ErrorAction SilentlyContinue | ForEach-Object {
             try {
-                $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
+                $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
                 if ($j.plugins) {
                     $keep = @($j.plugins | Where-Object {
                         -not ($_.pluginId -eq $PluginId -and $_.versionString -ne $Version)
@@ -336,7 +336,7 @@ if ($IsElevated -and -not $agentOk) {
         if (-not (Test-Path $sysRegFile)) {
             [IO.File]::WriteAllText($sysRegFile, '{"plugins":[]}', (New-Object Text.UTF8Encoding $false))
         }
-        $sj = Get-Content $sysRegFile -Raw | ConvertFrom-Json
+        $sj = Get-Content $sysRegFile -Raw -Encoding UTF8 | ConvertFrom-Json
         $skeep = @()
         if ($sj.plugins) { $skeep = @($sj.plugins | Where-Object { $_.pluginId -ne $PluginId }) }
         $skeep += [pscustomobject][ordered]@{
@@ -375,7 +375,7 @@ if (-not (Test-Path $regFile2)) {
     [IO.File]::WriteAllText($regFile2, '{"plugins":[]}', (New-Object Text.UTF8Encoding $false))
 }
 try {
-    $j2 = Get-Content $regFile2 -Raw | ConvertFrom-Json
+    $j2 = Get-Content $regFile2 -Raw -Encoding UTF8 | ConvertFrom-Json
     $keep2 = @()
     if ($j2.plugins) { $keep2 = @($j2.plugins | Where-Object { $_.pluginId -ne $PluginId }) }
     $keep2 += [pscustomobject]$entry
