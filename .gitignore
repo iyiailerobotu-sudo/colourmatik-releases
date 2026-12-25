@@ -4,9 +4,6 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Third-party code some developer machines still have
-vendor/
-
 # Local tool config / editor
 .claude/
 .vscode/
@@ -39,3 +36,6 @@ windows/setup/colourMatik-windows-setup.exe
 # lists of clips on one computer (tests/eval_real.py)
 tests/real_clips.txt
 tests/real_pairs.txt
+
+# what tests/run_tests.py draws
+tests/_out/

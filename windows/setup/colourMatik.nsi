@@ -1,7 +1,7 @@
 ; colourMatik - Windows Setup.exe (NSIS). One file, double-click, installs.
 ; Self-contained: the whole program is packed INSIDE this file (build-setup.ps1
 ; stages it into windows\setup\payload), so installing never downloads anything
-; from GitHub. The installer then runs PHASE BY PHASE (prereqs / code / panel /
+; from GitHub. The installer then runs PHASE BY PHASE (code / panel /
 ; effect / engine / autostart) so the progress bar advances between stages and
 ; the log streams live.
 ;
@@ -130,40 +130,33 @@ Section "colourMatik"
   ; last phase starts was still sitting in it when the copy was removed.
   SetOutPath "$TEMP"
 
-  ; --- stage 2: prerequisites ------------------------------------------------
-  DetailPrint "[15%] Checking what the engine needs..."
-  !insertmacro RunPhase "prereqs"
-  StrCmp $1 "0" +3 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Preparing the install failed (code $1). Restart Windows, then run Setup again." /SD IDOK
-    Abort
-
-  ; --- stage 3: place the code ----------------------------------------------
-  DetailPrint "[22%] Placing colourMatik in your user folder..."
+  ; --- stage 2: place the code ----------------------------------------------
+  DetailPrint "[15%] Placing colourMatik in your user folder..."
   !insertmacro RunPhase "code"
   StrCmp $1 "0" +3 0
     MessageBox MB_OK|MB_ICONEXCLAMATION "Could not place colourMatik in your user folder (code $1). Run Setup again." /SD IDOK
     Abort
 
-  ; --- stage 4: Premiere panel (before the engine: if that fails, the panel is there)
+  ; --- stage 3: Premiere panel (before the engine: if that fails, the panel is there)
   DetailPrint "[30%] Installing the Premiere panel..."
   !insertmacro RunPhase "panel"
   StrCmp $1 "0" +2 0
     DetailPrint "      WARNING: panel install returned code $1 (you can re-run windows\install-panel.ps1 later)."
 
-  ; --- stage 5: native effect ---------------------------------------------------
+  ; --- stage 4: native effect ---------------------------------------------------
   DetailPrint "[38%] Installing the colourMatik effect..."
   !insertmacro RunPhase "effect"
   StrCmp $1 "0" +2 0
     DetailPrint "      WARNING: effect install returned code $1 (you can re-run windows\install-effect.ps1 later)."
 
-  ; --- stage 6: engine (the long one) — a failure here does NOT abort; the panel
+  ; --- stage 5: engine (the long one) — a failure here does NOT abort; the panel
   ;     + effect are already installed, so the user can finish later ---------------
   DetailPrint "[45%] Setting up the engine. This is the long stage, about half a minute."
   !insertmacro RunPhase "engine"
   StrCmp $1 "0" +2 0
     MessageBox MB_OK|MB_ICONEXCLAMATION "The engine setup didn't finish (code $1). The Premiere panel and effect ARE installed. Restart Windows and run Setup again to finish the engine.$\r$\nHelp: catheadai.com" /SD IDOK
 
-  ; --- stage 7: engine autostart -------------------------------------------------
+  ; --- stage 6: engine autostart -------------------------------------------------
   DetailPrint "[97%] Starting the engine + enabling autostart..."
   !insertmacro RunPhase "autostart"
   StrCmp $1 "0" +2 0

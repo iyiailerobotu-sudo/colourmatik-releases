@@ -14,4 +14,4 @@ import sys as _sys
 if _sys.platform != "darwin":
     _os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"

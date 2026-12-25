@@ -4,9 +4,5 @@
 /assets export-ignore
 /chameleon-icon-source.png export-ignore
 /tests export-ignore
-/PLAN-ai-color-match.md export-ignore
-/NOTARIZE.md export-ignore
-/notarize.sh export-ignore
-/colourmatik-uxp/README.md export-ignore
 /.github export-ignore
 /.gitattributes export-ignore

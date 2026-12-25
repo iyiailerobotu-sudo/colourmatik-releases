@@ -58,7 +58,7 @@ PAYLOAD="$(find "$TMP/app" -path '*.app/Contents/Resources/payload.zip' | head -
 [ -n "$PAYLOAD" ] || fail "that installer carries no program (an old build) - download colourMatik again from catheadai.com"
 ditto -x -k "$PAYLOAD" "$TMP/src" || fail "could not unpack the program"
 [ -f "$TMP/src/colourMatik/version.json" ] || fail "unexpected program layout"
-# Over the installed copy, in place: .venv / vendor / slot files are not part
+# Over the installed copy, in place: .venv and slot files are not part
 # of the program and are left alone; setup.sh below refreshes deps.
 ditto "$TMP/src/colourMatik" "$DIR" || fail "could not write the new version into $DIR"
 # The engine's own Python travels next to the program (Apple Silicon). It is

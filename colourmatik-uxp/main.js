@@ -4,7 +4,7 @@
 const ppro = require("premierepro");
 const uxp = require("uxp");
 const SERVER = "http://127.0.0.1:8765";
-const LOCAL_VERSION = "2.0.0";
+const LOCAL_VERSION = "2.0.1";
 
 /* ---- transport: a stuck engine must never freeze the panel ------------------ */
 async function _ask(method, path, payload, ms) {

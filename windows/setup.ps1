@@ -1,4 +1,4 @@
-# colourMatik - Windows engine setup. Creates the Python venv, installs deps,
+# colourMatik - Windows engine setup: the engine's environment (.venv) on the bundled Python.
 #   powershell -ExecutionPolicy Bypass -File windows\setup.ps1
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -78,32 +78,10 @@ if (Test-Path $rtPy) {
     Write-Host "==> The engine is running on its old environment: refreshing that one now; it moves to the bundled runtime when the updater restarts it."
 }
 
-function Find-Python311 {
-    foreach ($cand in @("py -3.11", "python3.11", "python")) {
-        try {
-            $v = & cmd /c "$cand -c ""import sys;print(sys.version_info[:2])""" 2>$null
-            if ($v -match "\(3, 1[1-9]\)") { return $cand }
-        } catch {}
-    }
-    return $null
-}
-
-Write-Host "==> Locating Python 3.11+"
-$py = Find-Python311
-if (-not $py) {
-    Write-Host "==> Installing Python 3.11 via winget..."
-    winget install -e --id Python.Python.3.11 --accept-source-agreements --accept-package-agreements
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" +
-                [Environment]::GetEnvironmentVariable("Path", "Machine")
-    $py = Find-Python311
-    if (-not $py) { throw "Python 3.11 not found after install - open a new terminal and re-run." }
-}
-Write-Host "    using: $py"
-
-if (-not (Test-Path ".venv")) {
-    Write-Host "==> Creating virtualenv (.venv)"
-    & cmd /c "$py -m venv .venv"
-}
+# Only an engine that is still running on the .venv of 1.8.5 or older comes here
+# (it moves to the bundled runtime when the updater stops it, or with the next
+# update). Its packages are refreshed with pip meanwhile.
+if (-not (Test-Path ".venv\Scripts\python.exe")) { throw "The engine's Python is missing - run colourMatik Setup again." }
 # Always "python -m pip", never pip.exe: on Windows pip.exe cannot replace itself,
 # so "pip.exe install --upgrade pip" logged an ERROR on every update and pip never moved.
 $python = ".\.venv\Scripts\python.exe"
@@ -112,8 +90,6 @@ $python = ".\.venv\Scripts\python.exe"
 Write-Host "==> Installing base engine deps"
 & $python -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Installing the engine's dependencies failed - see the messages above." }
-
-Write-Host "==> Done. Start the engine with:  windows\colourmatik-app.cmd"
 
 # Prove the environment can actually start before declaring success - a silent
 # pip failure used to leave a machine the installer called "complete" and the

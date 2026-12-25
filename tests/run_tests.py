@@ -426,10 +426,6 @@ def test_mac_engine_autostart():
     up = (root / "update.command").read_text()
     check("the updater re-registers the engine when launchd does not hold it",
           'launchctl bootstrap "gui/$(id -u)" "$PLIST"' in up and 'pkill -f "colourmatik.webapp"' in up)
-    src = (root / "install.command").read_text()
-    check("the source installer waits for the old job too",
-          src.index('launchctl print "gui/$(id -u)/com.colourmatik.engine" >/dev/null 2>&1 || break')
-          < src.index('launchctl bootstrap "gui/$(id -u)" "$PLIST"'))
 
 
 def test_windows_engine_keeper():
@@ -558,7 +554,7 @@ def test_review_and_restart():
               "engine-hidden.vbs" not in uxp and "Start menu" in uxp)
         iw = (Path(__file__).resolve().parent.parent / "windows/install-windows.ps1").read_text()
         check("Setup adds the Start menu entry that panel points at", '"colourMatik Engine.lnk"' in iw
-              and 'GetFolderPath("Programs")' in iw)
+              and '$User.Programs' in iw)
     finally:
         W._REPORTS, W._MATCH_LOG = saved[0], saved[1]
         W._JOBS.clear(); W._JOBS.update(saved[2])
@@ -610,8 +606,8 @@ def test_bundled_runtime():
     check("switch-runtime.ps1 runs after the engine is stopped and before the new keeper",
           wu.index("'colourmatik.webapp'") < wu.index("switch-runtime.ps1") < wu.index('start "" wscript'))
     iw = rd("windows/install-windows.ps1")
-    check("Setup skips winget when it carries the runtime, and stops the engine before replacing it",
-          iw.index('runtime\\python.exe")) {') < iw.index("winget install") and
+    check("Setup downloads nothing, and stops the engine before replacing its Python",
+          "winget" not in iw + ps + rd("windows/setup/colourMatik.nsi") and
           iw.index("if (Test-Path $rtSrc) { Stop-Engine }") < iw.index('Copy-Item $rtSrc "$rtDst.new"'))
     ini = rd("colourmatik/__init__.py")
     check("Windows: OpenBLAS is held to one thread before NumPy loads (it crashed the engine), warm-up included",
@@ -917,7 +913,7 @@ def test_github_policy():
     print("\n=== 10. Download policy: R2, never GitHub at run time ===")
     import re
     root = Path(__file__).resolve().parents[1]
-    shipped = ["windows/install-windows.ps1", "windows/install-windows.cmd", "windows/fetch-latest.ps1",
+    shipped = ["windows/install-windows.ps1", "windows/fetch-latest.ps1",
                "windows/update-windows.cmd", "windows/install-effect.ps1", "windows/install-panel.ps1",
                "windows/setup.ps1", "windows/diag.ps1", "windows/setup/colourMatik.nsi",
                "windows/setup/build-setup.ps1", "mac/app/install-mac.sh", "mac/app/build-app.sh",
@@ -968,6 +964,31 @@ def test_github_policy():
         push_ok = push is None or set(re.findall(r"^    (\w[\w-]*):", push.group(1), re.M)) <= {"tags"}
         check(f"{wf.name}: builds only by hand or on a tag",
               on is not None and set(triggers) <= {"workflow_dispatch", "push"} and push_ok, f"(triggers {triggers})")
+
+
+def test_windows_desktop_user():
+    """Setup and the updater run with admin rights, on a standard account with
+    ANOTHER administrator's: until 2.0.1 the engine went into that person's
+    profile and was gone after a restart, and an engine started from the admin
+    side never saw the user's network drives. tests/windows_user_test.ps1 does it
+    for real with two accounts; these guard what every step depends on."""
+    print("\n=== 12b. Windows: everything lands with the person at the desktop ===")
+    root = Path(__file__).resolve().parents[1]
+    rd = lambda p: (root / p).read_text(encoding="utf-8")
+    for f in ("install-windows", "install-panel", "install-effect", "start-for-user"):
+        t = rd(f"windows/{f}.ps1")
+        check(f"{f}.ps1 asks who the person at the desktop is", 'desktop-user.ps1")' in t and "Get-DesktopUser" in t)
+        check(f"{f}.ps1 guesses no profile folder", '"Users"' not in t and "HKCU" not in t and 'GetFolderPath("Startup")' not in t)
+    vbs, st, up = rd("windows/engine-hidden.vbs"), rd("windows/start-for-user.ps1"), rd("windows/update-windows.cmd")
+    check("a keeper with admin rights hands over before it takes the lock, and never hands over twice",
+          vbs.index('If how <> "/asuser" Then') < vbs.index("start-for-user.ps1") < vbs.index("OpenTextFile(lockPath")
+          and '/handover' in st and "-RunLevel Limited" in st)
+    check("the task that starts it runs on battery, without a time limit, at normal priority",
+          all(x in st for x in ("-AllowStartIfOnBatteries", "-DontStopIfGoingOnBatteries", "-ExecutionTimeLimit ([TimeSpan]::Zero)", "-Priority 4")))
+    check("an update approved by another administrator writes where the panel looks",
+          up.index('set "APPDATA=%%~fi') < up.index('set "CMKPROG=%APPDATA%'))
+    odd = [p.name for p in sorted((root / "windows").iterdir()) if p.suffix in (".ps1", ".cmd", ".vbs") and not p.read_bytes().isascii()]
+    check("every Windows script is plain ASCII (PowerShell 5.1 reads them as ANSI)", not odd, f"({odd})")
 
 
 def test_windows_update_log():
@@ -1425,6 +1446,7 @@ if __name__ == "__main__":
     test_frame_cap_and_solver()
     test_update_check()
     test_github_policy()
+    test_windows_desktop_user()
     test_windows_update_log()
     test_look_transfer()
     test_mac_engine_autostart()

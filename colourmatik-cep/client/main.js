@@ -9,7 +9,7 @@ try {
   var _jsxPath = cs.getSystemPath(SystemPath.EXTENSION).replace(/\\/g, "/") + "/jsx/host.jsx";
   cs.evalScript('$.evalFile("' + _jsxPath + '")');
 } catch (e) {}
-var LOCAL_VERSION = "2.0.0";
+var LOCAL_VERSION = "2.0.1";
 var _req = (typeof require !== "undefined") ? require : (typeof cep_node !== "undefined" ? cep_node.require : null);
 var _Buffer = (typeof Buffer !== "undefined") ? Buffer : (typeof cep_node !== "undefined" ? cep_node.Buffer : null);
 var _http = _req ? _req("http") : null;

@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "url": "https://releases.catheadai.com/colourmatik/colourMatik-windows-setup.exe",
-  "notes": "colourMatik 2.0.0 - a new way of matching: the engine recognises the things both shots show (the wall, the lamp, the face) and gives them the same colour, so nothing is painted blotchy any more. New panel with the two frames, the result, how sure the match is, and exposure, temperature, tint, contrast and saturation corrections. No more \"Same scene\" switch, and a match takes about two seconds."
+  "notes": "colourMatik 2.0.1 - Windows: clips on a network drive match right after an install or update, and on an account that is not an administrator the engine now stays with the person who uses Premiere, also after a restart. New in 2.0: a new way of matching: the engine recognises the things both shots show (the wall, the lamp, the face) and gives them the same colour, so nothing is painted blotchy any more. New panel with the two frames, the result, how sure the match is, and exposure, temperature, tint, contrast and saturation corrections. No more \"Same scene\" switch, and a match takes about two seconds."
 }

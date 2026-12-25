@@ -78,8 +78,6 @@ from releases.catheadai.com), takes the program out of it and reinstalls. **Remo
    (Premiere's shared plug-ins folder).
 3. **Restart Premiere Pro** → *Window ▸ UXP Plugins ▸ colourMatik*.
 
-*(Manual alternative: Code ▸ Download ZIP → run `windows\install-windows.cmd`.)*
-
 **Updating:** the panel updates itself in one click (it checks at most once a day); by hand:
 `windows\update-windows.cmd` — it downloads the newest Setup (one file, from releases.catheadai.com) and
 installs the program inside it; every step logs to `%APPDATA%\colourMatik\update.log`. · **Removing:** `windows\uninstall-windows.cmd` ·
@@ -122,7 +120,7 @@ There's also a headless CLI: `./colourmatik-cli target.mp4 reference.mp4 -o matc
 - **Panels** (`panel/`) — one source for Premiere (UXP) and After Effects (CEP); `python3 panel/build.py` writes
   `colourmatik-uxp/` and `colourmatik-cep/` and stamps the version from `version.json`.
 - **Native effect** (`colourmatik-fx/`) — a real After Effects–SDK effect that applies the LUT with a
-  built-in Intensity slider (C++ source + a pre-built Apple-Silicon build).
+  built-in Intensity slider (C++ source + the pre-built Mac and Windows effects).
 
 Run the tests with `PYTHONPATH=. ./.venv/bin/python tests/run_tests.py`.
 

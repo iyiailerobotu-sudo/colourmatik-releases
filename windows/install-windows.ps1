@@ -1,31 +1,11 @@
-# colourMatik - one-click installer for Windows 10/11 (x64).
-# Run via install-windows.cmd (double-click) for the full install, or with
-# -Phase <name> to run one stage (used by colourMatik-windows-setup.exe so its
-# progress bar can advance stage by stage): prereqs | code | engine | panel | effect | autostart
-# Installs the program from the folder it runs in (Setup unpacks itself there):
-# nothing is downloaded from GitHub.
+# colourMatik - the steps of Setup (colourMatik-windows-setup.exe) on Windows 10/11
+# x64, one per call so its progress bar can move between them:
+#   install-windows.ps1 -Phase code | panel | effect | engine | autostart
+# Installs the program from the folder it runs in (Setup unpacks itself there,
+# with admin rights): nothing is downloaded.
 # by Sevki Bugra Ozbek - catheadai.com
-param([string]$Phase = "all")
+param([Parameter(Mandatory = $true)][ValidateSet("code", "panel", "effect", "engine", "autostart")][string]$Phase)
 $ErrorActionPreference = "Stop"
-
-if ($Phase -eq "all") {
-    Write-Host ""
-    Write-Host "  +----------------------------------------------+"
-    Write-Host "  |   colourMatik  -  installer (Windows)        |"
-    Write-Host "  |   Sevki Bugra Ozbek | catheadai.com          |"
-    Write-Host "  +----------------------------------------------+"
-    Write-Host ""
-
-    # --- self-elevate (the effect goes into Program Files) -------------------
-    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-               ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $IsAdmin) {
-        Write-Host "==> Requesting administrator rights (for the Premiere plug-ins folder)..."
-        Start-Process powershell -Verb RunAs -ArgumentList @(
-            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$($MyInvocation.MyCommand.Path)`"")
-        exit 0
-    }
-}
 
 # --- where the code lives (same rule for every phase) -------------------------
 $Self = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -61,29 +41,9 @@ function Stop-Engine {
     Start-Sleep 1
 }
 
-function Phase-Prereqs {
-    # The engine's own Python travels in Setup (runtime\): nothing to install.
-    # ffmpeg comes with the engine's packages (imageio-ffmpeg) either way.
-    if (Test-Path (Join-Path $Root "runtime\python.exe")) {
-        Write-Host "==> The engine's Python is bundled - nothing to download."
-        return
-    }
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "winget (App Installer) is required. Install 'App Installer' from the Microsoft Store, then re-run."
-    }
-    # (no git: the program comes from Setup itself, and updates from the release)
-    Write-Host "==> Installing prerequisites (Python 3.11, ffmpeg)..."
-    foreach ($id in @("Python.Python.3.11", "Gyan.FFmpeg")) {
-        winget install -e --id $id --accept-source-agreements --accept-package-agreements 2>$null | Out-Null
-    }
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
-                [Environment]::GetEnvironmentVariable("Path", "User")
-}
-
 function Phase-Code {
-    # The program comes from the folder this script runs in - the copy Setup
-    # unpacked from itself (or a source folder someone downloaded). Nothing is
-    # fetched from GitHub here: a Setup carries everything it installs.
+    # The program comes from the folder this script runs in: the copy Setup
+    # unpacked from itself.
     $same = (Test-Path $InstallDir) -and
             ((Resolve-Path $InstallDir).Path.TrimEnd('\') -eq (Resolve-Path $Root).Path.TrimEnd('\'))
     if ($same) {
@@ -96,8 +56,8 @@ function Phase-Code {
         # and Windows cannot replace them: stop it first (Phase-Autostart starts
         # it again).
         if (Test-Path $rtSrc) { Stop-Engine }
-        # Over the previous version, in place: .venv, old models and slot
-        # files are not part of the program and are left alone.
+        # Over the previous version, in place: .venv and slot files are
+        # not part of the program and are left alone.
         Get-ChildItem $Root -Force | Where-Object { $_.Name -ne "runtime" } |
             ForEach-Object { Copy-Item $_.FullName $InstallDir -Recurse -Force }
         # The bundled runtime only when it changed (about 280 MB).
@@ -176,31 +136,9 @@ function Phase-Autostart {
 }
 
 switch ($Phase) {
-    "prereqs"   { Phase-Prereqs }
     "code"      { Phase-Code }
     "engine"    { Phase-Engine }
     "panel"     { Phase-Panel }
     "effect"    { Phase-Effect }
     "autostart" { Phase-Autostart }
-    "all" {
-        Phase-Prereqs
-        Phase-Code
-        # Install the quick, reliable UI parts (panel + effect) BEFORE the slow,
-        # network-heavy engine/AI download, and never let a failure in one stop the
-        # rest - a flaky connection during the multi-GB model download must not
-        # leave the user with no panel.
-        try { Phase-Panel }  catch { Write-Warning "Panel install issue ($_) - re-run windows\install-panel.ps1." }
-        Phase-Effect
-        try { Phase-Engine } catch { Write-Warning "Engine/AI setup didn't finish ($_). The panel + effect ARE installed; re-run Setup to finish the engine download." }
-        Phase-Autostart
-        Write-Host ""
-        Write-Host "==> All done!"
-        Write-Host "    Final step: RESTART Premiere Pro, then open  Window > UXP Plugins > colourMatik."
-        Write-Host "    Pick a REFERENCE clip and a TARGET clip, and click Match."
-        Write-Host ""
-        if ([Environment]::UserInteractive -and -not $env:COLOURMATIK_SILENT) {
-            try { Read-Host "Press Enter to close" } catch {}
-        }
-    }
-    default { throw "Unknown -Phase '$Phase'" }
 }
