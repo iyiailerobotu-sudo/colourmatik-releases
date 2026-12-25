@@ -46,6 +46,18 @@ else {
     Expand-Archive "$stage\src.zip" "$stage\src" -Force
 }
 
+Write-Host "=== a shortcut for a user name outside the code page ==="
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo "windows\install-windows.ps1"), [ref]$null, [ref]$null)
+Invoke-Expression ($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Save-EngineLink" }, $true).Extent.Text)
+$name = [string][char]0x15E + "evki " + [char]0x11F + [char]0x131 + [char]0x416
+$InstallDir = "C:\cmkstage\$name\colourMatik"
+New-Item -ItemType Directory -Force -Path "$InstallDir\windows" | Out-Null
+Set-Content -LiteralPath "$InstallDir\windows\engine-hidden.vbs" "WScript.Quit"
+Save-EngineLink "C:\cmkstage\$name\Startup"
+$f = (New-Object -ComObject Shell.Application).NameSpace("C:\cmkstage\$name\Startup")
+$got = if ($f) { $i = $f.ParseName("colourMatik Engine.lnk"); if ($i) { $i.GetLink.Path } }
+Check "it is written and points at the keeper" ($got -eq "$InstallDir\windows\engine-hidden.vbs") "($(if ($got) { $got.Length }) characters)"
+
 # the second administrator, and a way to run a script as them in this session
 $adm = "cmkadmin"
 $pw = ConvertTo-SecureString ("Cm7!" + [guid]::NewGuid().ToString("N")) -AsPlainText -Force
@@ -134,6 +146,10 @@ foreach ($f in @("version.json", "colourmatik\webapp.py", ".venv\pyvenv.cfg", "r
 }
 Check "the person may change every file of it (an update without the administrator's folders)" ($closed.Count -eq 0) "($($closed -join ', '))"
 Everything "after the install:"
+if ($script:fails) {                   # nothing below can work then
+    foreach ($f in @("engine.log", "setup.log")) { Get-Content (Join-Path $env:LOCALAPPDATA "colourMatik\$f") -Tail 40 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    ${f}: $_" } }
+    Write-Host "FAILED: $($script:fails)"; exit 1
+}
 
 Write-Host "=== the same administrator approves an update ==="
 # the download is tested elsewhere (tests\windows_setup_test.ps1): here it brings nothing
@@ -156,12 +172,13 @@ if ($Setup) {
     Write-Host "=== an older install in the administrator's folder moves to its user ==="
     New-Item -ItemType File -Force -Path (Join-Path $data "keeper.stop") | Out-Null
     Engines | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Start-Sleep 5
+    for ($i = 0; $i -lt 40 -and @(Keepers).Count; $i++) { Start-Sleep 1 }
+    Start-Sleep 2
     Move-Item $inst "$stage\old"
     Remove-Item "$here\AppData\Roaming\$lnk" -Force
     $null = AsAdmin @'
 Copy-Item C:\cmkstage\old "$h\colourMatik" -Recurse
-$s = [Environment]::GetFolderPath("Startup"); New-Item -ItemType Directory -Force $s | Out-Null
+$s = "$h\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"; New-Item -ItemType Directory -Force $s | Out-Null
 Set-Content (Join-Path $s "colourMatik Engine.lnk") "x"
 Start-Process wscript ('"' + "$h\colourMatik\windows\engine-hidden.vbs" + '"') -Wait
 '@
@@ -169,18 +186,6 @@ Start-Process wscript ('"' + "$h\colourMatik\windows\engine-hidden.vbs" + '"') -
     Check "the administrator's login starts no old engine" (-not (Test-Path "$there\AppData\Roaming\$lnk"))
     Everything "after the move:"
 }
-
-Write-Host "=== a shortcut for a user name outside the code page ==="
-$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo "windows\install-windows.ps1"), [ref]$null, [ref]$null)
-Invoke-Expression ($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Save-EngineLink" }, $true).Extent.Text)
-$name = [string][char]0x15E + "evki " + [char]0x11F + [char]0x131 + [char]0x416
-$InstallDir = "C:\cmkstage\$name\colourMatik"
-New-Item -ItemType Directory -Force -Path "$InstallDir\windows" | Out-Null
-Set-Content -LiteralPath "$InstallDir\windows\engine-hidden.vbs" "WScript.Quit"
-Save-EngineLink "C:\cmkstage\$name\Startup"
-$f = (New-Object -ComObject Shell.Application).NameSpace("C:\cmkstage\$name\Startup")
-$got = if ($f) { $i = $f.ParseName("colourMatik Engine.lnk"); if ($i) { $i.GetLink.Path } }
-Check "it is written and points at the keeper" ($got -eq "$InstallDir\windows\engine-hidden.vbs") "($(if ($got) { $got.Length }) characters)"
 
 Write-Host "=== the diagnosis script ==="
 $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"

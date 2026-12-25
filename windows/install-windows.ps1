@@ -141,8 +141,8 @@ function Phase-Autostart {
     # their next login would start an old engine on the port this one needs. Left
     # alone when that administrator edits too.
     if (-not $User.IsMe -and -not (Test-Path (Join-Path $AdminAppData "Adobe\Premiere Pro")) -and -not (Test-Path (Join-Path $AdminAppData "Adobe\After Effects"))) {
-        foreach ($d in @("Startup", "Programs")) {
-            Remove-Item (Join-Path ([Environment]::GetFolderPath($d)) "colourMatik Engine.lnk") -Force -ErrorAction SilentlyContinue
+        foreach ($d in @("Programs", "Programs\Startup")) {
+            Remove-Item (Join-Path $AdminAppData "Microsoft\Windows\Start Menu\$d\colourMatik Engine.lnk") -Force -ErrorAction SilentlyContinue
         }
     }
     # start it now, silently

@@ -14,7 +14,8 @@ function Get-DesktopUser {
     $u = [pscustomobject]@{
         Sid = $me.User.Value; Name = $me.Name; IsMe = $true
         Profile = $env:USERPROFILE; AppData = $env:APPDATA; LocalAppData = $env:LOCALAPPDATA
-        Programs = [Environment]::GetFolderPath("Programs"); Startup = [Environment]::GetFolderPath("Startup")
+        # (DoNotVerify: without it the answer for a folder that is not there is "")
+        Programs = [Environment]::GetFolderPath("Programs", "DoNotVerify"); Startup = [Environment]::GetFolderPath("Startup", "DoNotVerify")
     }
     try {
         $session = (Get-Process -Id $PID).SessionId
