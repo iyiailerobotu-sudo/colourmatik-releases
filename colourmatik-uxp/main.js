@@ -19,6 +19,7 @@ async function _ask(method, path, payload, ms) {
     _engineLink(false);
     throw new Error("The colourMatik engine is not running. Click \"Start engine\" below.");
   } finally { clearTimeout(t); }
+  _engineLink(true);
   const j = await res.json().catch(() => null);
   if (!res.ok && !(j && j.error)) throw new Error("The engine answered with an error (" + res.status + ").");
   return j;
@@ -224,13 +225,7 @@ const HOST = {
     return s.path ? { path: s.path, at: typeof s.atS === "number" ? s.atS : null, start: s.inS, end: s.outS, item: s.trackItem } : null;
   },
   canApply: (clip) => !!(clip && clip.item),
-  /* Premiere's apply call can answer late although the effect is on: do not
-   * keep the panel waiting, but do report a real failure. */
-  async apply(clip, slot, strength) {
-    const applying = applyEffect(clip.item, slot, strength);
-    applying.catch(() => {});
-    await Promise.race([applying, new Promise((ok) => setTimeout(ok, 6000))]);
-  },
+  apply: (clip, slot, strength) => applyEffect(clip.item, slot, strength),
   async allClips() { return (await getAllVideoClips()).map((c) => ({ path: c.path, start: c.inS, end: c.outS, item: c.trackItem })); },
   async openUrl(u) { try { await uxp.shell.openExternal(u); } catch (e) {} },
   /* This panel cannot run commands. On the Mac it opens the small starter app
@@ -258,9 +253,11 @@ const HOST = {
 const $ = (id) => document.getElementById(id);
 const SITE_URL = "https://catheadai.com";
 const TRIMS = ["exposure", "temperature", "tint", "contrast", "saturation"];
-const state = { ref: null, target: null, rid: null, slot: null, matchTarget: null, views: null, tab: "after", look: null };
+const state = { ref: null, target: null, rid: null, slot: null, matchTarget: null, views: null, tab: "after", look: null, looks: [] };
 let _runGen = 0;            // a newer match invalidates everything an older one still wants to do
-let _busy = "";             // "match" | "all" | "update" | "engine": one long job at a time
+let _bakeTimer = null, _bakeGen = 0;
+let _lookRev = 0, _lookDone = 0;    // changes the user made to the look / the last one that was written for the clip
+let _busy = "";             // "pick" | "match" | "all" | "update" | "engine": one job at a time
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const _err = (e) => String((e && e.message) || e);
 const _baseName = (p) => (p ? String(p).split(/[\\/]/).pop() : "");
@@ -338,8 +335,12 @@ async function _fillCard(side, clip) {
 async function _pick(side) {
   if (_busy) return;
   const word = side === "ref" ? "reference" : "target";
+  _busy = "pick"; refreshRun();                       // Match must not start with the clip this replaces
+  const slow = setTimeout(() => setStatus("Reading the " + HOST.item + ".", "", "busy"), 400);
   try {
-    const clip = await HOST.pick();
+    let clip = null;
+    try { clip = await Promise.race([HOST.pick(), _sleep(60000).then(() => { throw new Error(HOST.name + " did not answer. Try again."); })]); }
+    finally { clearTimeout(slow); _busy = ""; refreshRun(); }
     if (!clip || !clip.path) return setStatus("Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
     if (side === "ref") { state.ref = clip; _show("lib-save", true); $("lib-save").textContent = "Save"; }
     else { state.target = clip; _closeResult(); }
@@ -382,11 +383,13 @@ async function loadLibrary() {
     box.className = "";
   } catch (e) {}
 }
+/* The second the card shows: the playhead, or the middle of the part in use. */
+const _cardTime = (c) => typeof c.at === "number" ? c.at : (typeof c.start === "number" && c.end > c.start) ? (c.start + c.end) / 2 : null;
 async function saveRefToLibrary(ev) {
   if (ev && ev.stopPropagation) ev.stopPropagation();                    // the card behind it picks a clip
   if (!state.ref || $("lib-save").textContent !== "Save") return;
   try {
-    const j = await postJSON("/library_add", { path: state.ref.path, t: state.ref.at }, 20000);
+    const j = await postJSON("/library_add", { path: state.ref.path, t: _cardTime(state.ref) }, 20000);
     if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
     $("lib-save").textContent = "Saved";
     loadLibrary();
@@ -394,7 +397,7 @@ async function saveRefToLibrary(ev) {
 }
 
 /* ---- the result ------------------------------------------------------------ */
-function _closeResult() { _lookDirty = false; state.rid = null; state.slot = null; state.views = null; state.matchTarget = null; _show("result", false); _reviewHide(); }
+function _closeResult() { _lookDone = _lookRev; if (_bakeTimer) { clearTimeout(_bakeTimer); _bakeTimer = null; } state.rid = null; state.looks = []; state.slot = null; state.views = null; state.matchTarget = null; _show("result", false); _reviewHide(); }
 function _tab(name) {
   state.tab = name;
   for (const t of ["after", "before", "reference"]) $("tab-" + t).className = "tab" + (t === name ? " on" : "");
@@ -410,7 +413,7 @@ function _sizeBig(name) {
 const _TRUST = { high: "Strong match", medium: "Good match", low: "Check this one" };
 function _openResult(j) {
   const info = j.info || {}, looks = (j.looks || []).map((l) => l.key);
-  state.rid = j.rid; state.views = j.views || {}; state.look = j.method;
+  state.rid = j.rid; state.views = j.views || {}; state.look = j.method; state.looks = looks;
   $("trust").textContent = _TRUST[info.confidence] || "";
   $("trust").className = info.confidence || "";
   _show("looks", looks.indexOf("scene") >= 0 && looks.indexOf("grade") >= 0);
@@ -427,6 +430,20 @@ function _story(info) {
   if (info.alike === false) return "These shots have little in common, so this is a rough match. Overall look may suit them better.";
   return info.confidence === "low" ? "The shots differ a lot. Compare After with Reference and fine-tune it below."
                                    : "The same things in both shots now have the same colour.";
+}
+
+/* Puts a look on a clip. Premiere can answer late although the look is on, so
+ * the panel waits six seconds at most - and still hears what came of it: a late
+ * failure is said (onFail), and an old call that lands after a newer one is
+ * followed by the newest look again. */
+async function _put(target, slot, pct, onFail) {
+  let late = false;
+  const going = HOST.apply(target, slot, pct);
+  going.then(() => {
+    const now = _num("strength");
+    if (late && target === state.matchTarget && (state.slot !== slot || now !== pct)) HOST.apply(target, state.slot, now).catch(onFail);
+  }, (e) => { if (late) onFail(e); });
+  await Promise.race([going, _sleep(6000).then(() => { late = true; })]);
 }
 
 /* ---- Match ----------------------------------------------------------------- */
@@ -452,12 +469,13 @@ async function run() {
     const slot = await postJSON("/effect_lut", { rid: j.rid }, 30000);
     if (gen !== _runGen) return;
     if (!slot || !slot.ok) throw new Error((slot && slot.error) || "the look could not be written");
-    _openResult(j);
+    const old = !j.views;                                                // a 1.x engine that has not restarted into the update
+    if (!old) _openResult(j);
     state.slot = slot.slot; state.matchTarget = target;
     if (HOST.canApply(target)) {
-      await HOST.apply(target, slot.slot, 100);
+      await _put(target, slot.slot, 100, (e) => { if (gen === _runGen) setStatus("Not applied.", _err(e), "error"); });
       if (gen !== _runGen) return;
-      setStatus("Matched.", _story(j.info), "done");
+      setStatus("Matched.", old ? "The engine is still the old version, so the result cannot be shown or corrected here. Click Restart engine, then match again." : _story(j.info), "done");
     } else setStatus("Matched, not applied.", "Select the target on the timeline, click Target and match again to put it on the clip.", "done");
   } catch (e) {
     if (gen === _runGen) setStatus("Not matched.", _err(e), "error");
@@ -470,8 +488,7 @@ async function run() {
  * While a slider moves, the picture follows (a dry run in the engine, no file
  * written); when it rests, the look is written and the clip gets it. Strength
  * is the effect's own Intensity, so it needs no new look at all. */
-let _seeBusy = false, _seeAgain = false, _bakeTimer = null, _bakeGen = 0;
-let _lookDirty = false;     // a correction or another look that the clip has not got yet
+let _seeBusy = false, _seeAgain = false;
 const _num = (id) => { const v = parseInt($(id).value, 10); return isFinite(v) ? v : (id === "strength" ? 100 : 0); };
 function _trims() { const t = {}; for (const k of TRIMS) if (_num(k)) t[k] = _num(k); return t; }
 function _labels() {
@@ -493,31 +510,36 @@ function onAdjust(which) {
   _labels();
   if (state.tab !== "after") _tab("after");
   _see();
-  if (which !== "strength") _lookDirty = true;
+  if (which !== "strength") _lookRev++;
   if (_bakeTimer) clearTimeout(_bakeTimer);
   _bakeTimer = setTimeout(() => _bake(), which === "strength" ? 120 : 300);
 }
-/* variant: a look to switch to. The look is written only when it changed; it
- * stays "dirty" until it is, so moving Strength right after a colour slider
- * cannot lose the colour change. */
-async function _bake(variant) {
-  if (!state.rid || !state.matchTarget) return;
+/* Brings the clip up to date: true when it is, false when that failed (and was
+ * said), null when something newer took over. The look is written only when it
+ * changed since the last write; a change made while one is being written counts
+ * as a change, so it cannot be lost. */
+async function _bake() {
+  if (!state.rid || !state.matchTarget) return null;
   if (_bakeTimer) { clearTimeout(_bakeTimer); _bakeTimer = null; }
-  if (variant) _lookDirty = true;
-  const gen = ++_bakeGen, rid = state.rid, target = state.matchTarget;
+  const gen = ++_bakeGen, rev = _lookRev, rid = state.rid, target = state.matchTarget;
   try {
-    if (_lookDirty) {
+    if (rev !== _lookDone) {
       const body = { rid: rid, trims: _trims(), strength: _num("strength") / 100 };
-      if (variant) body.variant = variant;
+      if (state.looks.indexOf(state.look) >= 0) body.variant = state.look;
       const j = await postJSON("/effect_lut", body, 30000);
-      if (rid !== state.rid || gen !== _bakeGen) return;                 // a newer correction or match owns the clip
+      if (rid !== state.rid || gen !== _bakeGen) return null;            // a newer correction or match owns the clip
       if (!j || !j.ok) throw new Error(j && /unknown rid/.test(j.error) ? "The engine was restarted since this match. Click Match again." : (j && j.error) || "the engine did not answer");
-      _lookDirty = false;
+      _lookDone = rev;
       state.slot = j.slot; state.views.after = j.after;
       if (state.tab === "after") $("big").src = j.after;
     }
-    if (HOST.canApply(target)) await HOST.apply(target, state.slot, _num("strength"));
-  } catch (e) { if (rid === state.rid) setStatus("Not applied.", _err(e), "error"); }
+    if (HOST.canApply(target)) await _put(target, state.slot, _num("strength"), (e) => { if (rid === state.rid) setStatus("Not applied.", _err(e), "error"); });
+    return true;
+  } catch (e) {
+    if (rid !== state.rid || gen !== _bakeGen) return null;
+    setStatus("Not applied.", _err(e), "error");
+    return false;
+  }
 }
 function _resetOne(id) { $(id).value = id === "strength" ? 100 : 0; onAdjust(id); }
 function _markLook(key) {
@@ -527,9 +549,12 @@ function _markLook(key) {
 }
 async function switchLook(key) {
   if (!state.rid || state.look === key) return;
+  const before = state.look;
   _markLook(key); _tab("after");
-  await _bake(key);
-  setStatus("Matched.", key === "scene" ? "Matched by the things both shots show." : "Only the overall look was copied.", "done");
+  _lookRev++;
+  const ok = await _bake();
+  if (ok === false && state.look === key) _markLook(before);             // still the old look: the button must work again
+  if (ok) setStatus("Matched.", key === "scene" ? "Matched by the things both shots show." : "Only the overall look was copied.", "done");
 }
 
 /* ---- every clip on the timeline (Premiere) ---------------------------------
@@ -546,7 +571,12 @@ async function matchAll() {
     label.textContent = "Sorting " + clips.length + " clips";
     const g = await postJSON("/group_shots", { items: clips.map((c, i) => ({ id: i, path: c.path, "in": c.start, out: c.end })) }, 120000);
     if (!g || !g.ok) throw new Error((g && g.error) || "the clips could not be read");
-    let applied = 0, unsure = 0;
+    let applied = 0, unsure = 0, told = false;
+    const say = () => {
+      const missed = clips.length - applied;
+      setStatus("Matched " + applied + " of " + clips.length + " clips.", (unsure ? unsure + " of them show something very different from the reference: check those. " : "") +
+        (missed ? missed + " could not be read or changed (offline media, or more than 60 clips)." : ""), applied ? "done" : "error");
+    };
     for (let k = 0; k < g.groups.length; k++) {
       label.textContent = "Matching " + (k + 1) + " of " + g.groups.length;
       const members = g.groups[k].map((i) => clips[i]).filter(Boolean);
@@ -556,12 +586,10 @@ async function matchAll() {
         const s = await postJSON("/effect_lut", { rid: j.rid }, 30000);
         if (!s || !s.ok) continue;
         if (j.info && j.info.confidence === "low") unsure += members.length;
-        for (const m of members) { try { await HOST.apply(m, s.slot, 100); applied++; } catch (e) {} }
+        for (const m of members) { try { await _put(m, s.slot, 100, () => { applied--; if (told && !_busy && !state.rid) say(); }); applied++; } catch (e) {} }
       } catch (e) {}
     }
-    const missed = clips.length - applied;
-    setStatus("Matched " + applied + " of " + clips.length + " clips.", (unsure ? unsure + " of them show something very different from the reference: check those. " : "") +
-      (missed ? missed + " could not be read or changed (offline media, or more than 60 clips)." : ""), applied ? "done" : "error");
+    told = true; say();
   } catch (e) { setStatus("Not matched.", _err(e), "error"); }
   finally { _busy = ""; label.textContent = "Match every clip on the timeline"; refreshRun(); }
 }
@@ -681,7 +709,10 @@ async function autoUpdateCheck() {
 }
 
 /* ---- the engine ------------------------------------------------------------- */
+let _engineUp = null;       // every answer and every refused connection sets it, so the header is never out of date
 function _engineLink(up) {
+  if (up === _engineUp) return;
+  _engineUp = up;
   $("engine-link").textContent = up ? "Restart engine" : "Start engine";
   $("engine-link").className = "link" + (up ? "" : " down");
   $("engine-dot").className = up ? "up" : "down";
@@ -749,6 +780,6 @@ setStatus("", "Pick the look you want, then the " + HOST.item + " to change.", "
     if (i === 0) { $("engine-state").textContent = "Starting"; setStatus("The engine is starting.", "This takes up to half a minute after login or an update.", "busy"); }
     await _sleep(3000);
   }
-  _engineLink(false);
+  _engineUp = null; _engineLink(false);                                   // the header still says "Starting"
   setStatus("The engine is off.", "Click \"Start engine\" below. If that does not help, run the colourMatik installer again.", "error");
 })();

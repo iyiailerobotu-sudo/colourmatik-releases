@@ -19,6 +19,7 @@ async function _ask(method, path, payload, ms) {
     _engineLink(false);
     throw new Error("The colourMatik engine is not running. Click \"Start engine\" below.");
   } finally { clearTimeout(t); }
+  _engineLink(true);
   const j = await res.json().catch(() => null);
   if (!res.ok && !(j && j.error)) throw new Error("The engine answered with an error (" + res.status + ").");
   return j;
@@ -224,13 +225,7 @@ const HOST = {
     return s.path ? { path: s.path, at: typeof s.atS === "number" ? s.atS : null, start: s.inS, end: s.outS, item: s.trackItem } : null;
   },
   canApply: (clip) => !!(clip && clip.item),
-  /* Premiere's apply call can answer late although the effect is on: do not
-   * keep the panel waiting, but do report a real failure. */
-  async apply(clip, slot, strength) {
-    const applying = applyEffect(clip.item, slot, strength);
-    applying.catch(() => {});
-    await Promise.race([applying, new Promise((ok) => setTimeout(ok, 6000))]);
-  },
+  apply: (clip, slot, strength) => applyEffect(clip.item, slot, strength),
   async allClips() { return (await getAllVideoClips()).map((c) => ({ path: c.path, start: c.inS, end: c.outS, item: c.trackItem })); },
   async openUrl(u) { try { await uxp.shell.openExternal(u); } catch (e) {} },
   /* This panel cannot run commands. On the Mac it opens the small starter app

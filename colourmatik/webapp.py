@@ -981,17 +981,21 @@ _LIB_JSON = _LIB_DIR / "library.json"
 
 
 def _lib_load() -> list:
-    try:
-        import json
-        return json.loads(_LIB_JSON.read_text())
-    except Exception:
-        return []
+    import json
+    for enc in ("utf-8", None):         # before 2.0 it was written in the system's own encoding
+        try:
+            return json.loads(_LIB_JSON.read_text(encoding=enc))
+        except Exception:
+            pass
+    return []
 
 
 def _lib_save(items: list) -> None:
     import json
     _LIB_DIR.mkdir(parents=True, exist_ok=True)
-    _LIB_JSON.write_text(json.dumps(items, ensure_ascii=False))
+    tmp = _LIB_JSON.with_name(_LIB_JSON.name + ".new")      # whole or not at all: a failed write must not empty the list
+    tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _LIB_JSON)
 
 
 class LibAddReq(BaseModel):
@@ -1016,10 +1020,15 @@ def library_add(req: LibAddReq):
         _LIB_DIR.mkdir(parents=True, exist_ok=True)
         lid = uuid.uuid4().hex[:12]
         thumb.save(_LIB_DIR / f"{lid}.jpg", quality=85)
+        name = src.name
+        if "aeframes" in src.parts:     # After Effects' picture of a precomp, solid or text: a temporary file, so keep a copy
+            keep = _LIB_DIR / f"{lid}_frame{src.suffix}"
+            shutil.copyfile(src, keep)
+            src = keep
         items = _lib_load()
         # `at`: the frame that was saved. Without it a saved look was sampled
         # all over its clip later, so it was never the look on the thumbnail.
-        items.insert(0, {"id": lid, "path": str(src), "name": src.name, "at": req.t})
+        items.insert(0, {"id": lid, "path": str(src), "name": name, "at": req.t})
         _lib_save(items[:60])                      # bounded gallery
         return {"ok": True, "id": lid}
     except Exception as e:
@@ -1053,7 +1062,8 @@ def library_del(req: LibDelReq):
     items = [it for it in _lib_load() if it.get("id") != req.id]
     _lib_save(items)
     try:
-        (_LIB_DIR / f"{req.id}.jpg").unlink(missing_ok=True)
+        for f in [_LIB_DIR / f"{req.id}.jpg", *_LIB_DIR.glob(f"{req.id}_frame.*")]:
+            f.unlink(missing_ok=True)
     except Exception:
         pass
     return {"ok": True}
@@ -1280,7 +1290,7 @@ def diag(req: DiagReq):
     of screenshots. Appended to App Support/colourMatik/panel-diag.log."""
     try:
         _SLOT_DIR.mkdir(parents=True, exist_ok=True)
-        with open(_SLOT_DIR / "panel-diag.log", "a") as f:
+        with open(_SLOT_DIR / "panel-diag.log", "a", encoding="utf-8") as f:
             f.write(req.model_dump_json() + "\n")
     except Exception:
         pass

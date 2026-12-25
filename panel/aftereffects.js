@@ -24,6 +24,7 @@ function httpJSON(method, path, payload, ms) {
       var buf = ""; res.setEncoding("utf8");
       res.on("data", function (d) { buf += d; });
       res.on("end", function () {
+        _engineLink(true);
         var j = null; try { j = JSON.parse(buf); } catch (e) {}
         if (res.statusCode < 300 || (j && j.error)) resolve(j || {});
         else reject(new Error("The engine answered with an error (" + res.statusCode + ")."));

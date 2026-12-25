@@ -273,7 +273,7 @@ def write_cube(path: str | Path, lut: np.ndarray, title: str = "colourMatik") ->
     # atomic write: temp file + replace, so a concurrent reader never sees a partial LUT
     path = Path(path)
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")      # Windows would use its own code page
     os.replace(tmp, path)
 
 

@@ -116,6 +116,12 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
     res = MatchResult(method=best, scores={"scene": exp}, lut=luts[best], tf=tf, corresponded=False,
                       score_metric="expected error, Oklab x100")
     res.alts = {n: luts[n].astype(np.float32) for n in sorted(luts, key=lambda n: n != best)}
+    # For the WB / Tone / Colour strengths of the 1.x panel, which Premiere keeps
+    # showing until it is restarted: what this look does to the clip's own colours.
+    px = src_enc.reshape(-1, 3)
+    px = px[np.random.default_rng(seed).integers(0, len(px), 30000)]
+    res.sample_src_lin = cs.decode(px, tf).astype(np.float32)
+    res.sample_tgt_lin = cs.decode(apply_lut(px[None], res.lut)[0], tf).astype(np.float32)
     res.info = {"kind": best, "confidence": conf, "likeness": round(like, 3), "expected": round(exp, 2),
                 "apart": round(sol["apart"], 2), "alike": like >= _SAME_PLACE,
                 "controls": {k: round(float(v), 3) for k, v in zip(scene.CONTROLS, sol["controls"])}}

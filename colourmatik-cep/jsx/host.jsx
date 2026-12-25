@@ -134,7 +134,7 @@ function cm_layerImagePath(L) {
     try {
         var old = dir.getFiles("cmk_*.png"), oi, now = (new Date()).getTime();
         if (old) for (oi = 0; oi < old.length; oi++) {
-            try { if (now - old[oi].modified.getTime() > 2 * 3600 * 1000) old[oi].remove(); } catch (eR) {}
+            try { if (now - old[oi].modified.getTime() > 24 * 3600 * 1000) old[oi].remove(); } catch (eR) {}
         }
     } catch (eP) {}
     var png = new File(dir.fsName + "/cmk_" + (new Date()).getTime() + ".png");

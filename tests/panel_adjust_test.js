@@ -6,9 +6,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const els = {};
 const el = (id) => els[id] || (els[id] = { id, textContent: "", className: "", value: "0", src: "", style: {}, clientWidth: 300,
   addEventListener() {}, appendChild() {}, setAttribute() {} });
-let slot = 10, baked = [], gone = false, slow = 0;
+let slot = 10, baked = [], gone = false, slow = 0, oldEngine = false;
 const answer = (path, body) => {
   if (path === "/version") return { name: "colourMatik", version: "0" };
+  if (path === "/match_paths") return Object.assign({ ok: true, rid: "n", method: "scene", info: { kind: "scene", confidence: "high" }, looks: [] }, oldEngine ? {} : { views: { after: "data:a" } });
   if (path !== "/effect_lut") return { ok: true, items: [] };
   if (body.dry) return { ok: true, after: "data:dry" };
   if (gone) return { ok: false, error: "unknown rid" };
@@ -32,7 +33,7 @@ const check = (name, ok, detail) => { console.log(`  [${ok ? "PASS" : "FAIL"}] $
 (async () => {
   await wait(50);
   run(`var CLIP = []; HOST.canApply = () => true; HOST.apply = async (t, s, i) => { CLIP.push([s, i]); };
-       state.rid = "r"; state.slot = 10; state.matchTarget = {}; state.views = {}; state.look = "scene"; _resetAdjust();`);
+       state.rid = "r"; state.slot = 10; state.matchTarget = {}; state.views = {}; state.look = "scene"; state.looks = ["scene", "grade"]; _resetAdjust();`);
   const move = (id, v) => run(`$("${id}").value = "${v}"; onAdjust("${id}");`), clip = () => run("CLIP[CLIP.length - 1] || []");
   move("strength", 60); await wait(400);
   check("Strength alone needs no new look", baked.length === 0 && clip()[0] === 10 && clip()[1] === 60, JSON.stringify([baked, clip()]));
@@ -42,6 +43,43 @@ const check = (name, ok, detail) => { console.log(`  [${ok ? "PASS" : "FAIL"}] $
   check("Strength moved while a look is being written: the clip gets both", baked[baked.length - 1].trims.tint === -20 && clip()[0] === slot && clip()[1] === 90, JSON.stringify([slot, clip()]));
   slow = 0; await run(`switchLook("grade")`); await wait(50);
   check("another look is written with the corrections kept", baked[baked.length - 1].variant === "grade" && baked[baked.length - 1].trims.exposure === 30 && clip()[0] === slot);
+  slow = 300; move("exposure", 10); await wait(400); move("temperature", 50); await wait(1100); slow = 0;
+  const last = baked[baked.length - 1].trims;
+  check("a second colour slider moved while a look is being written is not lost", last.exposure === 10 && last.temperature === 50 && clip()[0] === slot, JSON.stringify([last, slot, clip()]));
+  slow = 300; move("saturation", 25); await wait(400); run(`_resetAdjust(); onAdjust("exposure");`); await wait(1100); slow = 0;
+  check("Reset while a look is being written reaches the clip", Object.values(baked[baked.length - 1].trims).every((v) => !v) && clip()[0] === slot, JSON.stringify([baked[baked.length - 1].trims, clip()]));
+  gone = true; await run(`switchLook("scene")`);
+  check("a look that could not be written is not called Matched, and its button works again", el("status-state").textContent === "Not applied." && run("state.look") === "grade", el("status-state").textContent + " " + run("state.look"));
+  gone = false; await run(`switchLook("scene")`);
+  check("the same button works on the second try", el("status-state").textContent === "Matched." && baked[baked.length - 1].variant === "scene", el("status-state").textContent);
+  // Premiere answers after the panel stopped waiting
+  run(`var quick = HOST.apply; var newest = state.slot; HOST.apply = (t, s, i) => new Promise((ok, no) => setTimeout(() => no(new Error("the clip is gone")), 6400));`);
+  const waiting = run(`_put(state.matchTarget, state.slot, 100, (e) => setStatus("Not applied.", _err(e), "error"))`);
+  run(`HOST.apply = (t, s, i) => new Promise((ok) => setTimeout(() => { CLIP.push([s, i]); ok(); }, 6400));`);
+  const old = run(`_put(state.matchTarget, 3, 100, () => {})`);
+  run(`HOST.apply = quick;`);
+  await waiting; await old;
+  setTimeout(() => {}, 0); await wait(700);
+  check("a late failure from Premiere is said", el("status-state").textContent === "Not applied." && /the clip is gone/.test(el("status-msg").textContent), el("status-state").textContent);
+  check("an old look that lands late is followed by the newest one", clip()[0] === run("newest"), JSON.stringify(run("CLIP.slice(-3)")));
+  // picking a clip
+  run(`HOST.pick = () => new Promise((ok) => setTimeout(() => ok({ path: "/B.mov", name: "B", at: 1, start: null, end: null, item: {} }), 200)); state.ref = { path: "/R.mov", at: 1 }; state.target = { path: "/A.mov", at: 1 }; refreshRun();`);
+  const picking = run("captureSrc()"); await wait(20);
+  const offNow = / off/.test(el("run").className);
+  await picking;
+  check("Match cannot start with the old clip while a new one is being read", offNow && run("state.target.path") === "/B.mov" && !/ off/.test(el("run").className), el("run").className);
+  // saving a reference: the second on its card
+  check("the saved frame is the one on the card", run("_cardTime({ at: 4, start: 1, end: 9 })") === 4 && run("_cardTime({ at: null, start: 10, end: 20 })") === 15 && run("_cardTime({ at: null, start: null, end: null })") === null);
+  // the header
+  run("_engineLink(false)"); const offline = el("engine-state").textContent;
+  await run(`getJSON("/version")`);
+  check("the header says Ready as soon as the engine answers again", offline === "Engine is off" && el("engine-state").textContent === "Ready", offline + " / " + el("engine-state").textContent);
+  // the panel was updated, the engine has not restarted yet
+  oldEngine = true; await run("run()");
+  check("a new panel on an old engine says so instead of showing dead sliders", el("status-state").textContent === "Matched." && /Restart engine/.test(el("status-msg").textContent) && run("state.rid") === null, el("status-msg").textContent);
+  oldEngine = false; await run("run()");
+  check("with the new engine the result opens", el("status-state").textContent === "Matched." && run("state.rid") === "n" && !/Restart engine/.test(el("status-msg").textContent), el("status-msg").textContent);
+  run(`state.rid = "r"; state.matchTarget = {}; state.views = {};`);
   gone = true; move("contrast", 10); await wait(450);
   check("a match the engine no longer knows is explained in words", /Click Match again/.test(el("status-msg").textContent), el("status-msg").textContent);
   console.log(fails ? `FAILED: ${fails}` : "ALL ADJUST CHECKS PASSED");

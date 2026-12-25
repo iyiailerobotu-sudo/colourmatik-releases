@@ -1238,6 +1238,28 @@ def test_scene_match():
         wet = c.post("/effect_lut", json={"rid": j["rid"], "trims": {"exposure": 40}}).json()
         check("dragging a slider shows the result without writing a slot; resting writes one", dry["after"].startswith("data:image") and n0 == 0 and wet["ok"]
               and len(list((d / "s").glob("slot_*.cube"))) == 1 and wet["after"] == dry["after"])
+        old = [c.post("/effect_lut", json={"rid": j["rid"], k: .4}).json() for k in ("wb", "tone", "color")]
+        check("the 1.9.0 panel's WB / Tone / Colour sliders work on this engine (Premiere shows that panel until it restarts)", all(o.get("ok") for o in old), str([o.get("error") for o in old]))
+        # Windows writes text in its own code page unless told otherwise: play that here
+        lib, wt, rt = (W._LIB_DIR, W._LIB_JSON), Path.write_text, Path.read_text
+        W._LIB_DIR, W._LIB_JSON = d / "lib", d / "lib" / "library.json"
+        Path.write_text = lambda s, t, encoding=None, *a, **k: wt(s, t, encoding or "cp1252", *a, **k)
+        Path.read_text = lambda s, encoding=None, *a, **k: rt(s, encoding or "cp1252", *a, **k)
+        try:
+            name = "Yeşil gün 日本.png"; shutil.copy(d / "close.png", d / name); (d / "aeframes").mkdir(); shutil.copy(d / "wide.png", d / "aeframes/cmk_1.png")
+            m = c.post("/match_paths", json={"source_path": str(d / name), "reference_path": str(d / "wide.png"), "mode": "auto"}).json()
+            check("Windows: a clip named in any language can be matched", m.get("ok") and c.post("/effect_lut", json={"rid": m["rid"]}).json().get("ok"), str(m.get("error")))
+            s1 = c.post("/library_add", json={"path": str(d / name)}).json(); s2 = c.post("/library_add", json={"path": str(d / "aeframes/cmk_1.png")}).json()
+            shutil.rmtree(d / "aeframes")
+            got = c.get("/library_list").json()["items"]
+            check("Windows: a reference named in any language is saved, and nothing saved before is lost", s1.get("ok") and s2.get("ok") and [i["name"] for i in got] == ["cmk_1.png", name], str([s1, s2, len(got)]))
+            check("After Effects: a saved precomp frame outlives its temporary picture", Path(got[0]["path"]).exists() and c.post("/frame", json={"path": got[0]["path"]}).json().get("ok"))
+            c.post("/library_del", json={"id": got[0]["id"]})
+            check("removing it removes the kept copy too", not Path(got[0]["path"]).exists() and (d / name).exists() and len(c.get("/library_list").json()["items"]) == 1)
+            wt(W._LIB_JSON, '[{"id": "0123456789ab", "path": "/x/caf\u00e9.mp4", "name": "caf\u00e9.mp4"}]', "cp1252")
+            check("a list written by an older version is still read", [i["name"] for i in W._lib_load()] == ["caf\u00e9.mp4"])
+        finally:
+            (W._LIB_DIR, W._LIB_JSON), Path.write_text, Path.read_text = lib, wt, rt
         bad = c.post("/effect_lut", json={"rid": j["rid"], "trims": {"exposure": "NaN", "nonsense": 5}}).json()
         check("a broken slider value is ignored, not baked into the look", bad["ok"] and bad["after"] == j["views"]["after"])
         real, sc.solve = sc.solve, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no vision model here"))
