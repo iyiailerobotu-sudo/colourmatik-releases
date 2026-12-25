@@ -50,6 +50,11 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_setup_test.ps1 -Setup windows\setup\colourMatik-windows-setup.exe -Old184 "$env:TEMP\old184"
           exit $LASTEXITCODE
 
+      - name: Engine log
+        if: ${{ always() && inputs.test_install }}
+        shell: pwsh
+        run: Get-Content "$env:LOCALAPPDATA\colourMatik\engine.log" -ErrorAction SilentlyContinue | Select-Object -Last 150
+
       - uses: actions/upload-artifact@v4
         with:
           name: colourMatik-windows-setup

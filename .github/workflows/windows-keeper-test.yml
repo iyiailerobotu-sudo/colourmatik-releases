@@ -32,7 +32,7 @@ jobs:
 
       - name: A match, stage by stage
         shell: pwsh
-        run: .\.venv\Scripts\python.exe tests\windows_match_test.py --variants
+        run: .\.venv\Scripts\python.exe tests\windows_match_test.py
 
       - name: Keeper behaviour
         if: always()

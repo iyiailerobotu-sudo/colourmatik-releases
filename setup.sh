@@ -16,8 +16,8 @@ prog() { { [ -n "${COLOURMATIK_PROGRESS:-}" ] && echo "$1|$2|$3" > "$COLOURMATIK
 # new library when it is first loaded (the first match after an install took
 # 37 s, every later one 4). Run one tiny match here, under the installer's
 # progress bar, instead of in the user's first match.
-WARMUP='import numpy as np, subprocess, imageio_ffmpeg, cv2
-import colourmatik.webapp
+WARMUP='import colourmatik.webapp
+import numpy as np, subprocess, imageio_ffmpeg, cv2
 from colourmatik.match import match_shots
 r = np.random.default_rng(0)
 match_shots(r.random((96, 128, 3)), r.random((96, 128, 3)), size=17)

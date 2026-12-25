@@ -613,6 +613,10 @@ def test_bundled_runtime():
     check("Setup skips winget when it carries the runtime, and stops the engine before replacing it",
           iw.index('runtime\\python.exe")) {') < iw.index("winget install") and
           iw.index("if (Test-Path $rtSrc) { Stop-Engine }") < iw.index('Copy-Item $rtSrc "$rtDst.new"'))
+    ini = rd("colourmatik/__init__.py")
+    check("Windows: OpenBLAS is held to one thread before NumPy loads (it crashed the engine), warm-up included",
+          'environ["OPENBLAS_NUM_THREADS"] = "1"' in ini and "import numpy" not in ini
+          and all(t.index("import colourmatik.webapp") < t.index("import numpy") for t in (sh, ps)))
     check("setup warms the engine up under the installer's bar (the first match took 37 s, then 4)",
           sh.count("warm_up") >= 3 and ps.count("Warm-Up $") >= 3)
     check("the Mac installer keeps the match history before it replaces the program folder",

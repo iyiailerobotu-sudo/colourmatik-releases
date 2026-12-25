@@ -1536,4 +1536,7 @@ def run(host: str = "127.0.0.1", port: int = 8765):
 
 
 if __name__ == "__main__":
+    import faulthandler
+    if sys.stderr is not None:
+        faulthandler.enable()           # a crash inside a maths library says where, in the engine's log
     run()

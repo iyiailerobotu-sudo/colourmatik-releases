@@ -97,7 +97,8 @@ def _load():
 
 def _spread(work, n: int, parts: int = 6) -> None:
     """work(slice) over 0..n on the free cores. exp and erf run on one core in
-    NumPy / SciPy and were 80% of the time the vision model takes."""
+    NumPy / SciPy and were 80% of the time the vision model takes; the matrix
+    products do so on Windows (see __init__.py)."""
     step = -(-n // parts)
     list(_CORES.map(work, [slice(k, k + step) for k in range(0, n, step)]))
 
@@ -112,22 +113,23 @@ def _vit(patches: np.ndarray, pos: np.ndarray, N: dict) -> np.ndarray:
         d = x - m
         return d / np.sqrt((d * d).mean(-1, keepdims=True) + 1e-6) * N[k + ".w"] + N[k + ".b"]
 
-    def softmax(part):
-        b = a[part]
+    def attend(part):                   # some of the six heads
+        b = q[part] @ k[part].transpose(0, 2, 1) * np.float32(0.125)
         b -= b.max(-1, keepdims=True)
         np.exp(b, out=b)
         b /= b.sum(-1, keepdims=True)
+        heads[part] = b @ v[part]
 
     def gelu(part):
         b = h[part]
         b *= 0.5 * (1 + erf(b * np.float32(0.70710678)))
     t = np.concatenate([N["cls"], patches @ N["patch.w"] + N["patch.b"]]) + pos
     n, out = len(t), []
+    heads = np.empty((6, n, 64), np.float32)
     for i in range(12):
         q, k, v = (norm(t, f"{i}.n1") @ N[f"{i}.qkv.w"] + N[f"{i}.qkv.b"]).reshape(n, 3, 6, 64).transpose(1, 2, 0, 3)
-        a = q @ k.transpose(0, 2, 1) * np.float32(0.125)
-        _spread(softmax, 6)
-        t = t + ((a @ v).transpose(1, 0, 2).reshape(n, 384) @ N[f"{i}.o.w"] + N[f"{i}.o.b"]) * N[f"{i}.s1"]
+        _spread(attend, 6)
+        t = t + (heads.transpose(1, 0, 2).reshape(n, 384) @ N[f"{i}.o.w"] + N[f"{i}.o.b"]) * N[f"{i}.s1"]
         h = norm(t, f"{i}.n2") @ N[f"{i}.f1.w"] + N[f"{i}.f1.b"]
         _spread(gelu, n)
         t = t + (h @ N[f"{i}.f2.w"] + N[f"{i}.f2.b"]) * N[f"{i}.s2"]
