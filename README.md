@@ -44,18 +44,18 @@ given a wrong grade; the engine must bring it back. The number is the colour err
 **Easiest — one file, double-click (notarized, no warnings):**
 1. Download **[colourMatik-mac.zip](https://releases.catheadai.com/colourmatik/colourMatik-mac.zip)** (catheadai.com).
 2. It unzips itself on download — double-click **colourMatik Installer**.
-3. Enter your Mac password once. It then installs everything in the background (about 10–20 minutes)
-   and shows a notification when it's ready. Then **restart Premiere Pro**.
+3. Enter your Mac password once. It installs in about a minute and says when it is ready.
+   Then **restart Premiere Pro**.
 
-It's signed and **notarized by Apple**, so it opens with no "unidentified developer" warning. It sets up the
-engine + AI, the panel, and the effect, and keeps the engine running automatically.
+It's signed and **notarized by Apple**, so it opens with no "unidentified developer" warning. Everything is in
+that one file, the engine's own Python included: nothing else is downloaded. The engine starts by itself.
 
 **Manual (from source):**
 
 ```bash
 git clone https://github.com/iyiailerobotu-sudo/colourmatik-releases.git colourMatik
 cd colourMatik
-./setup.sh            # venv + deps + local-AI model  (or: ./setup.sh --no-ai)
+./setup.sh            # Python environment + packages (needs Python 3.11)
 ./install-panel.sh    # installs the Premiere UXP panel
 ./install-effect.sh   # installs the native colourMatik effect
 ```
@@ -67,18 +67,15 @@ with `./colourmatik-app`.
 **`update.command`** (in the installed `~/colourMatik` folder) — it downloads the newest installer (one file,
 from releases.catheadai.com), takes the program out of it and reinstalls. **Removing:** double-click **`uninstall.command`**.
 
-## Install (Windows 10/11, x64) — beta
-
-> The Windows port ships the same engine, panel and effect. It has not yet been
-> verified on a Windows machine — please report anything odd.
+## Install (Windows 10/11, x64)
 
 **Easiest — one file, double-click (like the Mac installer):**
 1. Download **[colourMatik-windows-setup.exe](https://releases.catheadai.com/colourmatik/colourMatik-windows-setup.exe)** (catheadai.com).
 2. Double-click it. (If SmartScreen warns: *More info ▸ Run anyway* — the effect itself is
-   CI-built from this repo.) The whole program is inside the Setup — nothing is downloaded from
-   GitHub. It installs Python 3.11 / ffmpeg (winget) if missing, the engine and its Python packages,
-   the Premiere and After Effects panels, the native effect, and engine autostart. Approve the one
-   admin prompt (Premiere's shared plug-ins folder).
+   CI-built from this repo.) The whole program is inside the Setup, the engine's own Python and
+   ffmpeg included — nothing else is downloaded. It installs the engine, the Premiere and After
+   Effects panels, the native effect, and engine autostart. Approve the one admin prompt
+   (Premiere's shared plug-ins folder).
 3. **Restart Premiere Pro** → *Window ▸ UXP Plugins ▸ colourMatik*.
 
 *(Manual alternative: Code ▸ Download ZIP → run `windows\install-windows.cmd`.)*
