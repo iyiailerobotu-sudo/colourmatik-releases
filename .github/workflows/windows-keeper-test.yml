@@ -1,4 +1,5 @@
-# Run the Windows engine keeper (windows/engine-hidden.vbs) on a real Windows
+# Run a match (tests/windows_match_test.py) and the Windows engine keeper
+# (windows/engine-hidden.vbs) on a real Windows
 # machine: it starts the engine, one keeper per user, a killed engine comes back,
 # keeper.stop, the updater's hand-over. See tests/windows_keeper_test.ps1.
 #
@@ -29,7 +30,12 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install --quiet --upgrade pip
           .\.venv\Scripts\python.exe -m pip install --quiet -r requirements.txt
 
+      - name: A match, stage by stage
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests\windows_match_test.py --variants
+
       - name: Keeper behaviour
+        if: always()
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_keeper_test.ps1
 
