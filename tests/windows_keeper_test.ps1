@@ -33,7 +33,7 @@ $v = WaitAnswer 150
 Check "the keeper starts the engine" ([bool]$v) "(version $v)"
 
 StartKeeper
-Start-Sleep 40
+Start-Sleep 60          # hands over to the desktop user, waits 30 s for the lock, leaves
 $n = @(Keepers).Count
 Check "a second keeper leaves: one keeper per user" ($n -eq 1) "($n keepers)"
 

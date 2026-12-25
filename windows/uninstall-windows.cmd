@@ -1,5 +1,12 @@
 @echo off
 rem colourMatik - uninstaller (Windows). Removes the panel, effect, autostart and engine.
+rem Run as another administrator, %APPDATA% would be theirs: use the folders of
+rem the person this program was installed for (it sits in their own folder).
+for %%i in ("%~dp0..\..") do if /i not "%%~fi"=="%USERPROFILE%" if exist "%%~fi\AppData\Roaming\colourMatik" (
+  set "APPDATA=%%~fi\AppData\Roaming"
+  set "LOCALAPPDATA=%%~fi\AppData\Local"
+  set "USERPROFILE=%%~fi"
+)
 echo ==^> Stopping the engine...
 rem keeper.stop: the keeper (engine-hidden.vbs) must not start it again.
 if exist "%APPDATA%\colourMatik" type nul > "%APPDATA%\colourMatik\keeper.stop" 2>nul
@@ -20,7 +27,8 @@ for %%R in ("%ProgramFiles%" "%ProgramFiles(x86)%") do (
 for /d %%D in ("%APPDATA%\Adobe\UXP\Plugins\External\com.colourmatik.panel_*") do rmdir /s /q "%%D" 2>nul
 powershell -NoProfile -Command "$r=Join-Path $env:APPDATA 'Adobe\UXP\PluginsInfo\v1\premierepro.json'; if(Test-Path $r){$j=Get-Content $r -Raw -Encoding UTF8|ConvertFrom-Json; $j.plugins=@($j.plugins|Where-Object{$_.pluginId -ne 'com.colourmatik.panel'}); [IO.File]::WriteAllText($r,($j|ConvertTo-Json -Depth 10),(New-Object Text.UTF8Encoding $false))}"
 echo ==^> Removing the native effect + After Effects copies (needs admin)...
-powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',([char]34+'%~dp0uninstall-effect-admin.ps1'+[char]34)"
+set "CMKF=%~dp0uninstall-effect-admin.ps1"
+powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',([char]34+$env:CMKF+[char]34)"
 echo ==^> Removing the After Effects CEP panel...
 rmdir /s /q "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik" 2>nul
 rem The looks stay: a saved project points at its slot file, and a clip whose file

@@ -1,4 +1,4 @@
-# colourMatik — elevated cleanup: remove the native effect from Premiere's shared
+# colourMatik - elevated cleanup: remove the native effect from Premiere's shared
 # MediaCore folder and from every After Effects version (effect + ScriptUI panel).
 # Called by uninstall-windows.cmd with admin rights.
 $ErrorActionPreference = "SilentlyContinue"

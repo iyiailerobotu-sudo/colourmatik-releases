@@ -14,11 +14,30 @@
 ' diag) first writes keeper.stop: the keeper then leaves instead of starting the
 ' engine again, and the next keeper to take the lock removes the file.
 Option Explicit
-Dim sh, fso, root, logDir, dataDir, lockPath, stopPath, py, cmd, lock, i, t0, ranFor, pause, menu, lnk
+Dim sh, fso, root, logDir, dataDir, lockPath, stopPath, py, cmd, lock, i, t0, ranFor, pause, menu, lnk, how, self
 
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 root = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
+
+' Started with admin rights (by Setup or the updater): hand over to the person at
+' the desktop, so the engine has their rights, folders and network drives. That is
+' windows\start-for-user.ps1; it comes back here twice: "/handover" (the task it
+' runs, which must end at once) and "/asuser" (the keeper itself).
+self = "wscript """ & WScript.ScriptFullName & """"
+how = ""
+If WScript.Arguments.Count > 0 Then how = LCase(WScript.Arguments(0))
+If how = "/handover" Then
+  sh.Run self & " /asuser", 0, False
+  WScript.Quit 0
+End If
+If how <> "/asuser" Then
+  If HasAdminRights() Then
+    i = sh.Run("powershell -NoProfile -ExecutionPolicy Bypass -File """ & root & "\windows\start-for-user.ps1""", 0, True)
+    If i = 0 Or i = 2 Then WScript.Quit 0
+  End If
+End If
+
 logDir = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\colourMatik"
 dataDir = sh.ExpandEnvironmentStrings("%APPDATA%") & "\colourMatik"
 If Not fso.FolderExists(logDir) Then fso.CreateFolder(logDir)
@@ -99,6 +118,16 @@ Sub Rest(seconds)
     WScript.Sleep 1000
   Next
 End Sub
+
+' Only an administrator's process can read the LocalService account's settings.
+Function HasAdminRights()
+  Dim v
+  On Error Resume Next
+  v = sh.RegRead("HKEY_USERS\S-1-5-19\Environment\TEMP")
+  HasAdminRights = (Err.Number = 0)
+  Err.Clear
+  On Error GoTo 0
+End Function
 
 Function EngineAnswers()
   Dim x

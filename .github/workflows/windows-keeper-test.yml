@@ -1,7 +1,8 @@
 # Run a match (tests/windows_match_test.py) and the Windows engine keeper
 # (windows/engine-hidden.vbs) on a real Windows
 # machine: it starts the engine, one keeper per user, a killed engine comes back,
-# keeper.stop, the updater's hand-over. See tests/windows_keeper_test.ps1.
+# keeper.stop, the updater's hand-over (tests/windows_keeper_test.ps1). First the
+# install and update approved by another administrator (tests/windows_user_test.ps1).
 #
 # Run by hand only (Actions > windows-keeper-test > Run workflow) - account
 # protection: no automatic or scheduled runs.
@@ -30,7 +31,23 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install --quiet --upgrade pip
           .\.venv\Scripts\python.exe -m pip install --quiet -r requirements.txt
 
+      - name: Every script parses
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem windows, windows\setup, tests -Filter *.ps1 | ForEach-Object {
+            $e = $null; [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e) | Out-Null
+            foreach ($x in $e) { Write-Host "$($_.Name):$($x.Extent.StartLineNumber): $($x.Message)"; $bad++ }
+          }
+          exit $bad
+
+      - name: Another administrator approves the install and the update
+        if: always()
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_user_test.ps1
+
       - name: A match, stage by stage
+        if: always()
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests\windows_match_test.py
 

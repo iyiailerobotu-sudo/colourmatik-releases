@@ -2,20 +2,19 @@
 rem colourMatik - update to the latest version (Windows). Double-click me.
 rem /silent: the panel's Update button - no window, no pause, output to update.log.
 rem Mind the size of everything above the download line: see "Landing strip".
-rem Self-elevates: the panel agent and the effect (Program Files) need admin.
 net session >nul 2>&1
 if errorlevel 1 if not "%~2"=="/elevated" (
   echo ==^> Requesting administrator rights...
+  set "CMKF=%~f0"
   if "%~1"=="/silent" (
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '/silent','/elevated' -Verb RunAs -WindowStyle Hidden"
+    powershell -NoProfile -Command "Start-Process -FilePath $env:CMKF -ArgumentList '/silent','/elevated' -Verb RunAs -WindowStyle Hidden"
   ) else (
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    powershell -NoProfile -Command "Start-Process -FilePath $env:CMKF -Verb RunAs"
   )
   if errorlevel 1 goto :no_admin
   exit /b
 )
-rem Re-exec from a copy: the download overwrites this very file, and cmd.exe
-rem keeps reading the script by BYTE OFFSET. Decided by the name (see Notes).
+rem Re-exec from a copy (see Notes).
 if /i not "%~nx0"=="cmk-update-run.cmd" (
   copy /y "%~f0" "%TEMP%\cmk-update-run.cmd" >nul 2>&1
   set "CMK_HOME=%~dp0"
@@ -23,10 +22,14 @@ if /i not "%~nx0"=="cmk-update-run.cmd" (
   exit /b
 )
 cd /d "%CMK_HOME%.."
+for %%i in ("%CMK_HOME%..\..") do if /i not "%%~fi"=="%USERPROFILE%" if exist "%%~fi\AppData\Roaming\colourMatik" (
+  set "APPDATA=%%~fi\AppData\Roaming"
+  set "LOCALAPPDATA=%%~fi\AppData\Local"
+  set "USERPROFILE=%%~fi"
+)
 set "CMKPROG=%APPDATA%\colourMatik\update_progress"
 set "CMKLOG=%APPDATA%\colourMatik\update.log"
 if not exist "%APPDATA%\colourMatik" mkdir "%APPDATA%\colourMatik" >nul 2>&1
-rem The elevated copy appends to update.log itself (see Notes).
 if "%~2"=="/elevated" if not defined CMK_LOGGING (
   set "CMK_LOGGING=1"
   set "CMK_RAN="
@@ -53,7 +56,15 @@ rem carries on right here with the download's errorlevel intact.
 rem tests/run_tests.py checks the offsets whenever the lines above change.
 rem
 rem Notes:
-rem - Self-elevation: without admin the panel and effect steps quietly fell
+rem - The program sits in its user's own folder. On a standard account another
+rem   administrator's password is typed, and this script then runs as them:
+rem   "for %%i" points %APPDATA% and the rest back at the folder's owner, whose
+rem   panel watches update_progress and whose keeper reads keeper.stop.
+rem - Re-exec from a copy: the download overwrites this very file, and cmd.exe
+rem   keeps reading the script by BYTE OFFSET.
+rem - Self-elevation (the panel agent and the effect in Program Files need
+rem   admin; CMKF carries the path, which may hold an apostrophe): without
+rem   admin the panel and effect steps quietly fell
 rem   over and the machine looked like it "never got the update". A declined
 rem   admin prompt ends at :no_admin, at the bottom of this file.
 rem - update_progress (CMKPROG) is what the panel's bar polls, through the
@@ -91,7 +102,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%CMK_HOME%install-panel.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File "%CMK_HOME%install-effect.ps1"
 rem The AE panel is per-user and needs no admin. install-effect.ps1 can die on a
 rem locked colourMatik.aex while Premiere is open and never reach its CEP step,
-rem so refresh it here directly — same guarantee the macOS updater added.
+rem so refresh it here directly - same guarantee the macOS updater added.
 if exist "colourmatik-cep" (
   if not exist "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik" mkdir "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik" >nul 2>&1
   xcopy /e /y /i /q "colourmatik-cep\*" "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik\" >nul
@@ -107,7 +118,8 @@ rem engine has stopped, and .venv moves onto it.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%CMK_HOME%switch-runtime.ps1"
 rem The new engine inherits this environment: hand it none of our CMK*
 rem variables, or its next update takes them for its own (a leaked
-rem CMK_RELAUNCHED=1 is what made updates run this file in place).
+rem CMK_RELAUNCHED=1 is what made updates run this file in place). The keeper
+rem hands itself to the person at the desktop (start-for-user.ps1).
 setlocal
 (for /f "delims==" %%v in ('set CMK 2^>nul') do set "%%v=") & start "" wscript "%CMK_HOME%engine-hidden.vbs"
 endlocal

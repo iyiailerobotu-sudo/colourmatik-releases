@@ -1,4 +1,4 @@
-# colourMatik — Windows engine setup. Creates the Python venv, installs deps,
+# colourMatik - Windows engine setup. Creates the Python venv, installs deps,
 #   powershell -ExecutionPolicy Bypass -File windows\setup.ps1
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -115,7 +115,7 @@ if ($LASTEXITCODE -ne 0) { throw "Installing the engine's dependencies failed - 
 
 Write-Host "==> Done. Start the engine with:  windows\colourmatik-app.cmd"
 
-# Prove the environment can actually start before declaring success — a silent
+# Prove the environment can actually start before declaring success - a silent
 # pip failure used to leave a machine the installer called "complete" and the
 # panel could never connect to.
 if (-not (Invoke-Py $python "import fastapi, numpy, cv2")) { throw "The engine environment is incomplete (a dependency is missing)." }

@@ -1,9 +1,11 @@
-# colourMatik — install the native effect (.aex) into Premiere Pro (Windows, x64).
+# colourMatik - install the native effect (.aex) into Premiere Pro (Windows, x64).
 # The effect ships with the program (colourmatik-fx\colourMatik.aex, built by the
 # windows-effect workflow; windows\colourMatik.aex wins if present) - it is never
 # downloaded. Needs admin for the shared MediaCore folder (the caller elevates).
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+. (Join-Path $Root "windows\desktop-user.ps1")
+$User = Get-DesktopUser      # the person at the desktop, also when another admin approved this
 $DestDir = "C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore"
 $Dest = Join-Path $DestDir "colourMatik.aex"
 
@@ -29,7 +31,7 @@ function Install-Aex([string]$from, [string]$to) {
 New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
 Install-Aex $Src $Dest
 
-# 2) After Effects does NOT load effects from MediaCore — only from its OWN
+# 2) After Effects does NOT load effects from MediaCore - only from its OWN
 #    Plug-ins folder. Install a copy for every AE version present, or the effect
 #    shows in Premiere but is invisible in After Effects.
 $aeRoots = @("C:\Program Files\Adobe", "C:\Program Files (x86)\Adobe")
@@ -53,61 +55,35 @@ foreach ($aeRoot in $aeRoots) {
     }
 }
 
-# AE Match & Apply panel (CEP — full HTML, identical to the Premiere panel).
+# AE Match & Apply panel (CEP - full HTML, identical to the Premiere panel).
 # Per-user (%APPDATA%), no admin: Window > Extensions > colourMatik.
 $cepSrc = Join-Path $Root "colourmatik-cep"
 if (Test-Path $cepSrc) {
-    # resolve the LOGGED-IN user's profile even when elevated
-    $userProfile = $env:USERPROFILE
-    try {
-        $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Select-Object -First 1
-        if ($ex) { $owner = Invoke-CimMethod -InputObject $ex -MethodName GetOwner
-                   if ($owner.User) {
-                       # Never fabricate C:\Users\<account>: renamed accounts,
-                       # rebuilt profiles (john.DESKTOP-8KQ2), relocated profiles
-                       # and non-C: installs all break that assumption, and the
-                       # panel would be copied where After Effects never looks.
-                       $cand = Join-Path (Join-Path $env:SystemDrive "Users") $owner.User
-                       if (Test-Path $cand) { $userProfile = $cand }
-                     } }
-    } catch {}
-    $cepDest = Join-Path $userProfile "AppData\Roaming\Adobe\CEP\extensions\com.catheadai.colourmatik"
+    $cepDest = Join-Path $User.AppData "Adobe\CEP\extensions\com.catheadai.colourmatik"
     if (Test-Path $cepDest) { Remove-Item -Recurse -Force $cepDest }
     New-Item -ItemType Directory -Force -Path $cepDest | Out-Null
     Copy-Item "$cepSrc\*" $cepDest -Recurse -Force
     # allow the (unsigned) extension to load (PlayerDebugMode is a STRING "1")
     foreach ($v in 9..12) {
-        try { reg add "HKCU\Software\Adobe\CSXS.$v" /v PlayerDebugMode /t REG_SZ /d 1 /f | Out-Null } catch {}
+        try { reg add "HKU\$($User.Sid)\Software\Adobe\CSXS.$v" /v PlayerDebugMode /t REG_SZ /d 1 /f | Out-Null } catch {}
     }
     Write-Host "AE panel (CEP) installed -> Window > Extensions > colourMatik"
 }
 
-# The AE panel's curl needs "Allow Scripts to Write Files and Access Network".
-# A running script can't set it, so write it into each AE version's prefs (same as
-# the checkbox). Prefs live in the LOGGED-IN user's profile — resolve it even when
-# this installer is elevated (APPDATA would otherwise point at the admin profile).
+# The AE panel saves the frame it matches, which needs "Allow Scripts to Write
+# Files and Access Network". A running script can't set it, so write it into each
+# AE version's prefs (same as the checkbox).
 try {
-    $userProfile = $env:USERPROFILE
-    try {
-        $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Select-Object -First 1
-        if ($ex) { $owner = Invoke-CimMethod -InputObject $ex -MethodName GetOwner
-                   if ($owner.User) {
-                       # Never fabricate C:\Users\<account>: renamed accounts,
-                       # rebuilt profiles (john.DESKTOP-8KQ2), relocated profiles
-                       # and non-C: installs all break that assumption, and the
-                       # panel would be copied where After Effects never looks.
-                       $cand = Join-Path (Join-Path $env:SystemDrive "Users") $owner.User
-                       if (Test-Path $cand) { $userProfile = $cand }
-                     } }
-    } catch {}
-    $aePrefRoot = Join-Path $userProfile "AppData\Roaming\Adobe\After Effects"
+    $aePrefRoot = Join-Path $User.AppData "Adobe\After Effects"
     if (Test-Path $aePrefRoot) {
         Get-ChildItem $aePrefRoot -Directory | ForEach-Object {
             Get-ChildItem $_.FullName -Filter "Adobe After Effects * Prefs.txt" -ErrorAction SilentlyContinue | ForEach-Object {
-                $c = Get-Content $_.FullName -Raw
+                # byte for byte apart from that one digit: Set-Content put a BOM in
+                # front of the file and garbled every folder name with an accent in it
+                $raw = [Text.Encoding]::GetEncoding(28591)
+                $c = [IO.File]::ReadAllText($_.FullName, $raw)
                 if ($c -match '"Pref_SCRIPTING_FILE_NETWORK_SECURITY" = "0"') {
-                    ($c -replace '"Pref_SCRIPTING_FILE_NETWORK_SECURITY" = "0"', '"Pref_SCRIPTING_FILE_NETWORK_SECURITY" = "1"') |
-                        Set-Content $_.FullName -NoNewline -Encoding UTF8
+                    [IO.File]::WriteAllText($_.FullName, ($c -replace '"Pref_SCRIPTING_FILE_NETWORK_SECURITY" = "0"', '"Pref_SCRIPTING_FILE_NETWORK_SECURITY" = "1"'), $raw)
                     Write-Host "Enabled AE scripting/network -> $($_.Directory.Name)"
                 }
             }

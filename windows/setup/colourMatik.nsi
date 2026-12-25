@@ -42,7 +42,7 @@ BrandingText "colourMatik  -  catheadai.com"
 !define MUI_ICON   "colourMatik.ico"
 !define MUI_UNICON "colourMatik.ico"
 !define MUI_WELCOMEPAGE_TITLE "Install colourMatik ${VERSION} for Premiere Pro"
-!define MUI_WELCOMEPAGE_TEXT  "This sets up colourMatik on your PC: the local engine, the Premiere panel, the After Effects panel and the native effect.$\r$\n$\r$\nIt installs Python and ffmpeg if they are missing and downloads the engine's Python packages, so it takes a few minutes. The progress bar shows each stage.$\r$\n$\r$\nClick Install to begin."
+!define MUI_WELCOMEPAGE_TEXT  "This sets up colourMatik on your PC: the local engine, the Premiere panel, the After Effects panel and the native effect.$\r$\n$\r$\nEverything it needs is inside this file, nothing is downloaded. It takes about a minute. The progress bar shows each stage.$\r$\n$\r$\nClick Install to begin."
 !define MUI_FINISHPAGE_TITLE  "colourMatik is installed"
 !define MUI_FINISHPAGE_TEXT   "Restart Premiere Pro, then open  Window > UXP Plugins > colourMatik.$\r$\n$\r$\nPick a reference clip and a target clip, then Match and Apply."
 !define MUI_FINISHPAGE_LINK   "catheadai.com"
@@ -131,10 +131,10 @@ Section "colourMatik"
   SetOutPath "$TEMP"
 
   ; --- stage 2: prerequisites ------------------------------------------------
-  DetailPrint "[15%] Installing prerequisites (Python 3.11, ffmpeg)..."
+  DetailPrint "[15%] Checking what the engine needs..."
   !insertmacro RunPhase "prereqs"
   StrCmp $1 "0" +3 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Prerequisite install failed (code $1). Install 'App Installer' from the Microsoft Store, then run Setup again." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Preparing the install failed (code $1). Restart Windows, then run Setup again." /SD IDOK
     Abort
 
   ; --- stage 3: place the code ----------------------------------------------
@@ -144,8 +144,7 @@ Section "colourMatik"
     MessageBox MB_OK|MB_ICONEXCLAMATION "Could not place colourMatik in your user folder (code $1). Run Setup again." /SD IDOK
     Abort
 
-  ; --- stage 4: Premiere panel (quick + reliable — BEFORE the engine's package
-  ;     download, so a flaky connection there never leaves the user with no panel)
+  ; --- stage 4: Premiere panel (before the engine: if that fails, the panel is there)
   DetailPrint "[30%] Installing the Premiere panel..."
   !insertmacro RunPhase "panel"
   StrCmp $1 "0" +2 0
@@ -159,11 +158,10 @@ Section "colourMatik"
 
   ; --- stage 6: engine (the long one) — a failure here does NOT abort; the panel
   ;     + effect are already installed, so the user can finish later ---------------
-  DetailPrint "[45%] Setting up the engine. This is the long stage: it downloads"
-  DetailPrint "      the engine's Python packages. The log below keeps streaming."
+  DetailPrint "[45%] Setting up the engine. This is the long stage, about half a minute."
   !insertmacro RunPhase "engine"
   StrCmp $1 "0" +2 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "The engine setup didn't finish (code $1). The Premiere panel and effect ARE installed. Run Setup again on a stable connection to finish the engine.$\r$\nHelp: catheadai.com" /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "The engine setup didn't finish (code $1). The Premiere panel and effect ARE installed. Restart Windows and run Setup again to finish the engine.$\r$\nHelp: catheadai.com" /SD IDOK
 
   ; --- stage 7: engine autostart -------------------------------------------------
   DetailPrint "[97%] Starting the engine + enabling autostart..."

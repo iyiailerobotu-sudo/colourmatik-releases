@@ -65,7 +65,7 @@ try {
     }
     if ($p.ExitCode -ne 0) { throw "Setup could not unpack the update (code $($p.ExitCode))." }
     if (-not (Test-Path (Join-Path $out 'version.json'))) { throw 'Setup unpacked no program.' }
-    # Overwrite the program in place; .venv, vendored models and slot files are
+    # Overwrite the program in place; .venv and slot files are
     # not part of it and are left alone. The bundled runtime is not overwritten
     # either - the running engine holds its files: a changed one is staged as
     # runtime.new, and switch-runtime.ps1 puts it in place once the updater has

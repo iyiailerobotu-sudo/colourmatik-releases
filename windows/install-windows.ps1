@@ -1,4 +1,4 @@
-# colourMatik — one-click installer for Windows 10/11 (x64).
+# colourMatik - one-click installer for Windows 10/11 (x64).
 # Run via install-windows.cmd (double-click) for the full install, or with
 # -Phase <name> to run one stage (used by colourMatik-windows-setup.exe so its
 # progress bar can advance stage by stage): prereqs | code | engine | panel | effect | autostart
@@ -30,15 +30,31 @@ if ($Phase -eq "all") {
 # --- where the code lives (same rule for every phase) -------------------------
 $Self = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = Split-Path -Parent $Self
+
+# The person at the desktop, who is not always the one whose password gave Setup
+# its admin rights (desktop-user.ps1): everything per-user goes to them. The
+# phases' own scripts and Python inherit these.
+. (Join-Path $Self "desktop-user.ps1")
+$User = Get-DesktopUser
+$AdminAppData = $env:APPDATA
+if (-not $User.IsMe) {
+    Write-Host "==> Installing for $($User.Name)"
+    $env:USERPROFILE = $User.Profile; $env:APPDATA = $User.AppData; $env:LOCALAPPDATA = $User.LocalAppData
+}
 if (Test-Path (Join-Path $Root ".git")) { $InstallDir = $Root }   # real checkout -> in place
 else { $InstallDir = Join-Path $env:USERPROFILE "colourMatik" }
 
 # Stop the engine on purpose: keeper.stop first, so its keeper (engine-hidden.vbs)
 # leaves instead of starting it again.
 function Stop-Engine {
-    $data = Join-Path $env:APPDATA "colourMatik"
-    New-Item -ItemType Directory -Force -Path $data | Out-Null
-    New-Item -ItemType File -Force -Path (Join-Path $data "keeper.stop") | Out-Null
+    $data = @(Join-Path $env:APPDATA "colourMatik")
+    # (a Setup before 2.0.1 could leave a keeper in the administrator's account)
+    $other = Join-Path $AdminAppData "colourMatik"
+    if (-not $User.IsMe -and (Test-Path $other)) { $data += $other }
+    foreach ($d in $data) {
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        New-Item -ItemType File -Force -Path (Join-Path $d "keeper.stop") | Out-Null
+    }
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match "colourmatik" -and $_.Name -match "python|pythonw" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -80,7 +96,7 @@ function Phase-Code {
         # and Windows cannot replace them: stop it first (Phase-Autostart starts
         # it again).
         if (Test-Path $rtSrc) { Stop-Engine }
-        # Over the previous version, in place: .venv, vendored models and slot
+        # Over the previous version, in place: .venv, old models and slot
         # files are not part of the program and are left alone.
         Get-ChildItem $Root -Force | Where-Object { $_.Name -ne "runtime" } |
             ForEach-Object { Copy-Item $_.FullName $InstallDir -Recurse -Force }
@@ -136,25 +152,25 @@ function Phase-Effect {
 
 function Phase-Autostart {
     Write-Host "==> Making the engine start automatically at login..."
-    $Startup = [Environment]::GetFolderPath("Startup")
     $Ws = New-Object -ComObject WScript.Shell
-    $Lnk = $Ws.CreateShortcut((Join-Path $Startup "colourMatik Engine.lnk"))
+    $Lnk = $Ws.CreateShortcut((Join-Path $User.Startup "colourMatik Engine.lnk"))
     $Lnk.TargetPath = Join-Path $InstallDir "windows\engine-hidden.vbs"
     $Lnk.WorkingDirectory = $InstallDir
     $Lnk.Save()
     # ...and in the Start menu, to start it by hand: Premiere's panel cannot start
     # programs on Windows, so its "Start engine" points here.
-    $Menu = $Ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Programs")) "colourMatik Engine.lnk"))
+    $Menu = $Ws.CreateShortcut((Join-Path $User.Programs "colourMatik Engine.lnk"))
     $Menu.TargetPath = Join-Path $InstallDir "windows\engine-hidden.vbs"
     $Menu.WorkingDirectory = $InstallDir
     $Menu.Description = "Start the colourMatik engine"
     $Menu.Save()
     # start it now, silently
     # An old engine process holding port 8765 silently kills every newer one at
-    # bind — a machine can look "fully installed" while an ancient engine keeps
+    # bind - a machine can look "fully installed" while an ancient engine keeps
     # serving (seen in the field: disk at 1.6.6, port answering 0.2.0).
     # keeper.stop first (Stop-Engine): the keeper (engine-hidden.vbs) restarts an
-    # engine that stops, and must leave instead. The keeper started below takes over.
+    # engine that stops, and must leave instead. The keeper started below takes over
+    # (it hands itself to the person at the desktop: start-for-user.ps1).
     Stop-Engine
     Start-Process wscript -ArgumentList "`"$InstallDir\windows\engine-hidden.vbs`"" -WindowStyle Hidden
 }
@@ -171,7 +187,7 @@ switch ($Phase) {
         Phase-Code
         # Install the quick, reliable UI parts (panel + effect) BEFORE the slow,
         # network-heavy engine/AI download, and never let a failure in one stop the
-        # rest — a flaky connection during the multi-GB model download must not
+        # rest - a flaky connection during the multi-GB model download must not
         # leave the user with no panel.
         try { Phase-Panel }  catch { Write-Warning "Panel install issue ($_) - re-run windows\install-panel.ps1." }
         Phase-Effect

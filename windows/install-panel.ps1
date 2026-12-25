@@ -25,22 +25,14 @@
 # by Sevki Bugra Ozbek - catheadai.com
 $ErrorActionPreference = "Stop"
 
-# --- find the panel source (next to this script, or the default install dir) --
-# $MyInvocation.MyCommand.Path is $null under Invoke-Expression, so guard it.
-$ScriptPath = $MyInvocation.MyCommand.Path
-$cands = @()
-if ($ScriptPath) { $cands += (Join-Path (Split-Path -Parent (Split-Path -Parent $ScriptPath)) "colourmatik-uxp") }
-$cands += (Join-Path $env:USERPROFILE "colourMatik\colourmatik-uxp")
-$Src = $null
-foreach ($c in $cands) {
-    if ($c -and (Test-Path (Join-Path $c "manifest.json"))) { $Src = $c; break }
-}
-if (-not $Src) { throw "Couldn't find the colourMatik panel files. Re-run the colourMatik setup, then this." }
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Src = Join-Path (Split-Path -Parent $Here) "colourmatik-uxp"
+if (-not (Test-Path (Join-Path $Src "manifest.json"))) { throw "Couldn't find the colourMatik panel files. Run colourMatik Setup again." }
 
 $mf        = Get-Content (Join-Path $Src "manifest.json") -Raw | ConvertFrom-Json
 $PluginId  = $mf.id
 $Version   = $mf.version
-# Every panel asset — the chameleon frames (cham*.png) ship alongside the three
+# Every panel asset - the chameleon frames (cham*.png) ship alongside the three
 # core files and the progress bar is blank without them.
 $PanelFiles = @("manifest.json", "index.html", "main.js") +
               (Get-ChildItem (Join-Path $Src "cham*.png") -ErrorAction SilentlyContinue |
@@ -49,34 +41,20 @@ $PanelFiles = @("manifest.json", "index.html", "main.js") +
 # --- the .ccx: a FLAT zip of the panel (manifest.json at the archive root) -----
 # ALWAYS rebuild from the loose files. Trusting a committed colourMatik.ccx
 # meant that forgetting to re-zip it after a panel change shipped Windows an
-# OLD panel while macOS (which copies loose files) got the new one — installs
+# OLD panel while macOS (which copies loose files) got the new one - installs
 # that looked like they had silently reverted.
-$Ccx = $null
-if ($true) {
-    $zip = Join-Path $env:TEMP "colourMatik-panel.zip"
-    if (Test-Path $zip) { Remove-Item -Force $zip }
-    Compress-Archive -Path ($PanelFiles | ForEach-Object { Join-Path $Src $_ }) -DestinationPath $zip -Force
-    $Ccx = Join-Path $env:TEMP "colourMatik.ccx"
-    if (Test-Path $Ccx) { Remove-Item -Force $Ccx }
-    Move-Item $zip $Ccx -Force
-}
+$zip = Join-Path $env:TEMP "colourMatik-panel.zip"
+$Ccx = Join-Path $env:TEMP "colourMatik.ccx"
+Compress-Archive -Path ($PanelFiles | ForEach-Object { Join-Path $Src $_ }) -DestinationPath $zip -Force
+Move-Item $zip $Ccx -Force
 
 # --- resolve the LOGGED-IN user's UXP folder FIRST ----------------------------
 # Needed before anything else: stale copies of older versions must be removed on
 # EVERY path, and when this script runs elevated under a different admin account
 # $env:APPDATA is the admin's, not the person actually using Premiere.
-$UserProfile = $env:USERPROFILE
-try {
-    $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-    if ($ex) {
-        $owner = Invoke-CimMethod -InputObject $ex -MethodName GetOwner
-        if ($owner.User) {
-            $p = Join-Path (Join-Path $env:SystemDrive "Users") $owner.User
-            if (Test-Path $p) { $UserProfile = $p }
-        }
-    }
-} catch {}
-$Ext    = Join-Path $UserProfile "AppData\Roaming\Adobe\UXP\Plugins\External"
+. (Join-Path $Here "desktop-user.ps1")
+$User = Get-DesktopUser
+$Ext    = Join-Path $User.AppData "Adobe\UXP\Plugins\External"
 $Folder = $PluginId + "_" + $Version
 $Dest   = Join-Path $Ext $Folder
 $IsElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -99,7 +77,7 @@ function Remove-StaleColourMatik {
     # nothing - files gone, panel missing from the UXP window.
     param([switch]$IncludeAgentCopies)
     # Adobe's plugin agent keeps ITS OWN copy under UXP\PluginsStorage\PPRO\
-    # <version>\External\<id> — with NO version in the folder name — and
+    # <version>\External\<id> - with NO version in the folder name - and
     # Premiere loads THAT one when it is registered. The 1.2.0 installed there
     # long ago survived every fix aimed at Plugins\External, which is exactly
     # why a fresh website install kept reporting 1.2.0. Remove it everywhere;
@@ -121,7 +99,7 @@ function Remove-StaleColourMatik {
             }
         }
     }
-    $storageRoot = Join-Path $UserProfile "AppData\Roaming\Adobe\UXP\PluginsStorage"
+    $storageRoot = Join-Path $User.AppData "Adobe\UXP\PluginsStorage"
     if ($IncludeAgentCopies -and (Test-Path $storageRoot)) {
         Get-ChildItem $storageRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
             Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -147,7 +125,7 @@ function Remove-StaleColourMatik {
     # EVERY registry json, not just premierepro.json: the Premiere BETA keeps its
     # own file here, and a stale registration in it kept resurrecting 1.2.0 for
     # anyone opening the Beta.
-    $regDir = Join-Path $UserProfile "AppData\Roaming\Adobe\UXP\PluginsInfo\v1"
+    $regDir = Join-Path $User.AppData "Adobe\UXP\PluginsInfo\v1"
     if (Test-Path $regDir) {
         Get-ChildItem $regDir -Filter "*.json" -ErrorAction SilentlyContinue | ForEach-Object {
             try {
@@ -223,15 +201,14 @@ function Invoke-Upia {
 # (createDirectoriesWithOwnership) and refuses every install with -198 until
 # the folders belong to the user again. Hand them back before calling it.
 if ($IsElevated) {
-    $ownerUser = Split-Path $UserProfile -Leaf
-    foreach ($own in @("AppData\Roaming\Adobe\UXP", "AppData\Roaming\Adobe\UPI")) {
-        $p = Join-Path $UserProfile $own
+    foreach ($own in @("Adobe\UXP", "Adobe\UPI")) {
+        $p = Join-Path $User.AppData $own
         if (-not (Test-Path $p)) { continue }
         try {
-            $curOwner = (Get-Acl $p).Owner
-            if ($curOwner -notlike ("*\" + $ownerUser)) {
-                icacls $p /setowner $ownerUser /T /C /Q 2>&1 | Out-Null
-                Write-Host ("    returned ownership of " + $p + " to " + $ownerUser + " (was " + $curOwner + ")")
+            $cur = (Get-Acl $p).GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if ($cur -ne $User.Sid) {
+                icacls $p /setowner ("*" + $User.Sid) /T /C /Q 2>&1 | Out-Null
+                Write-Host ("    returned ownership of " + $p + " to " + $User.Name)
             }
         } catch {}
     }
@@ -240,7 +217,7 @@ if ($IsElevated) {
 $installed = $false
 $agentOk = $false
 if ($upia) {
-    # Ask the agent to forget any previous colourMatik first — its database is
+    # Ask the agent to forget any previous colourMatik first - its database is
     # the source Premiere trusts, and an old registration there outlives every
     # file we delete by hand.
     # NOTE: /remove takes the extension NAME as shown by /list ("colourMatik"),
@@ -274,8 +251,8 @@ if ($upia) {
         # users") puts the files under Program Files\Common Files\Adobe\UXP,
         # NOT in the per-user folders - without this the check called a
         # perfectly good install a failure.
-        $searchRoots = @((Join-Path $UserProfile "AppData\Roaming\Adobe\UXP\PluginsStorage"),
-                         (Join-Path $UserProfile "AppData\Roaming\Adobe\UXP\Plugins\External"))
+        $searchRoots = @((Join-Path $User.AppData "Adobe\UXP\PluginsStorage"),
+                         (Join-Path $User.AppData "Adobe\UXP\Plugins\External"))
         foreach ($sysRoot in $SysUxpRoots) { $searchRoots += (Join-Path $sysRoot "Plugins\External") }
         foreach ($sr in $searchRoots) {
             if (-not (Test-Path $sr)) { continue }
@@ -359,7 +336,7 @@ if ($IsElevated -and -not $agentOk) {
 # Write the per-user UXP registry entry as well. macOS has always done this,
 # which is why the Mac panel never disappears; on Windows it is a last resort
 # for non-elevated repair runs.
-$regDir2 = Join-Path $UserProfile "AppData\Roaming\Adobe\UXP\PluginsInfo\v1"
+$regDir2 = Join-Path $User.AppData "Adobe\UXP\PluginsInfo\v1"
 if (-not (Test-Path $regDir2)) { New-Item -ItemType Directory -Force -Path $regDir2 | Out-Null }
 $entry = [ordered]@{
     hostMinVersion = $hostMin
