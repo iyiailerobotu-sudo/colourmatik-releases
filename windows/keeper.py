@@ -272,8 +272,7 @@ def write_link(folder):
         call(link, 17, text(os.path.join(ROOT, "windows", "setup", "colourMatik.ico")), number(0))
         call(link, 0, ctypes.pointer(guid("0000010B-0000-0000-C000-000000000046")), ctypes.pointer(file))
         try:
-            # Beside it, then swapped in: saved over an existing shortcut, Windows
-            # kept that one's target and only took the new arguments.
+            # Beside it, then swapped in: a full disk or a shutdown leaves the old one whole.
             os.makedirs(folder, exist_ok=True)
             new = os.path.join(folder, LINK + ".new")
             call(file, 6, text(new), number(0))                                                  # IPersistFile::Save
@@ -288,7 +287,7 @@ def fix_links():
     """Shortcuts written by 2.0.1 and older start the VBScript, and an install that
     came here through updates from 1.8.4 never had the Start menu one, which
     Premiere's panel points at. A Startup shortcut somebody deleted stays deleted."""
-    mine = SELF.encode("utf-16-le")
+    mine, old = SELF.encode("utf-16-le"), "engine-hidden"
     for csidl, always in ((7, False), (2, True)):       # Startup, Programs
         try:
             folder = special_folder(csidl)
@@ -297,8 +296,9 @@ def fix_links():
             path = os.path.join(folder, LINK)
             if os.path.exists(path):
                 with open(path, "rb") as f:
-                    if mine in f.read():
-                        continue
+                    has = f.read()
+                if mine in has and old.encode("utf-16-le") not in has and old.encode() not in has:
+                    continue
             elif not always:
                 continue
             write_link(folder)

@@ -65,6 +65,7 @@ Check "keeper.stop: the keeper leaves instead of restarting the engine" ($n -eq 
 # what 2.0.1 and older leave behind: a login shortcut to the VBScript, and an
 # updater that ends by starting it
 $start = Join-Path ([Environment]::GetFolderPath("Startup")) "colourMatik Engine.lnk"
+if (Test-Path $start) { Remove-Item $start -Force }     # (CreateShortcut would build on the new one)
 $w = (New-Object -ComObject WScript.Shell).CreateShortcut($start); $w.TargetPath = Join-Path $root "windows\engine-hidden.vbs"; $w.Save()
 StartOld
 $v = WaitAnswer 150

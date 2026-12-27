@@ -456,7 +456,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(b'{{"name": "colourMatik", "version": "9"}}')
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("127.0.0.1", {port}), H).serve_forever()
-""")
+""", encoding="utf-8")
     (tmp / "drive.py").write_text(f"""
 import importlib.util, os, sys
 s = importlib.util.spec_from_file_location("keeper", r"{win / 'keeper.py'}"); k = importlib.util.module_from_spec(s); s.loader.exec_module(k)
@@ -470,7 +470,7 @@ if os.name != "nt":
         except OSError: os.close(fd)
     k.take_lock = take_lock
 k.keep()
-""")
+""", encoding="utf-8")
     env = {**os.environ, "APPDATA": str(tmp / "r"), "LOCALAPPDATA": str(tmp / "l"), "PYTHONSTARTUP": "x", "CMKLOG": "x", "COLOURMATIK_MOVED": "1"}
     stopf, logf = tmp / "r/colourMatik/keeper.stop", tmp / "l/colourMatik/engine.log"
     keepers = []
@@ -550,17 +550,17 @@ k.keep()
         shutil.rmtree(tmp, ignore_errors=True)
 
     stop = 'type nul > "%APPDATA%\\colourMatik\\keeper.stop"'
-    up = (win / "update-windows.cmd").read_text()
+    up = (win / "update-windows.cmd").read_text(encoding="utf-8")
     check("the updater writes keeper.stop before it stops the engine and starts the new keeper",
           up.index(stop) < up.index("'colourmatik.webapp'") < up.index('-I "%CMK_HOME%keeper.py"'))
-    un = (win / "uninstall-windows.cmd").read_text()
+    un = (win / "uninstall-windows.cmd").read_text(encoding="utf-8")
     check("the uninstaller writes keeper.stop before it stops the engine",
           un.index("keeper.stop") < un.index("'colourmatik.webapp'"))
     for name in ("install-windows.ps1", "diag.ps1"):
-        t = (win / name).read_text()
+        t = (win / name).read_text(encoding="utf-8")
         check(f"{name} writes keeper.stop before it stops the engine",
               t.index('"keeper.stop"') < t.index('Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue'))
-    old = (win / "engine-hidden.vbs").read_text()
+    old = (win / "engine-hidden.vbs").read_text(encoding="utf-8")
     users = [p.name for p in list(win.iterdir()) + list((root / "panel").iterdir()) + [root / "colourmatik/webapp.py"]
              if p.is_file() and p.suffix in (".ps1", ".cmd", ".js", ".py") and any(x in p.read_text(encoding="utf-8").lower() for x in ("wscript ", '"wscript', "wscript.exe\"", "wscript.shell"))]
     check("nothing starts VBScript any more (Windows 11 turns it off in 2027); updaters of 2.0.1 and older still find their file",
