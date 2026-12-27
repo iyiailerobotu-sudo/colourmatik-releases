@@ -237,7 +237,7 @@ function _isWindows() {
 }
 
 const HOST = {
-  name: "Premiere Pro", item: "clip",
+  name: "Premiere Pro", item: "clip", home: _homeDir,
   startHint: _isWindows() ? "Click \"colourMatik Engine\" in the Start menu. This panel notices by itself." : "",
   async pick() {
     const s = await getSelected();

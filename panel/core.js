@@ -84,10 +84,13 @@ async function _fillCard(side, clip) {
   $(side + "Ask").textContent = "Loading the frame";
   _show(side + "Img", false); _show(side + "Ask", true);
   let j = null;
-  try { j = await postJSON("/frame", { path: clip.path, at: clip.at, start: clip.start, end: clip.end }, 20000); } catch (e) { j = { error: _err(e) }; }
+  try { j = await postJSON("/frame", { path: clip.path, at: clip.at, start: clip.start, end: clip.end }, 45000); } catch (e) { j = { error: _err(e) }; }
   if ((side === "ref" ? state.ref : state.target) !== clip) return;      // another clip was picked meanwhile
   if (j && j.img) { $(side + "Img").src = j.img; _show(side + "Ask", false); _show(side + "Img", true); }
-  else $(side + "Ask").textContent = NO_PREVIEW;
+  else {
+    $(side + "Ask").textContent = NO_PREVIEW;
+    if (j && j.error && _engineUp && !_busy) setStatus("Can't read this " + HOST.item + ".", j.error, "error");   // why, before Match is clicked
+  }
 }
 async function _pick(side) {
   if (_busy === "update") return setStatus("Updating colourMatik.", "Matching is paused until the update is done.", "busy");
@@ -142,7 +145,10 @@ async function loadLibrary() {
       });
       x.addEventListener("click", async (ev) => {
         ev.stopPropagation();
-        try { await postJSON("/library_del", { id: it.id }, 8000); } catch (e) {}
+        try {
+          const r = await postJSON("/library_del", { id: it.id }, 8000);
+          if (r && r.error) setStatus("Not removed.", r.error, "error");
+        } catch (e) {}
         loadLibrary();
       });
       box.appendChild(d);
@@ -222,7 +228,7 @@ async function _matchClips(target, ref, jobId) {
     source_in: target.start, source_out: target.end, source_at: target.at,
     reference_in: ref.start, reference_out: ref.end, reference_at: ref.at, job_id: jobId || null, preview: false,
   }, 300000);
-  if (!j || !j.ok) throw new Error(j && /file not found/i.test(j.error) ? "A clip's file was not found. Is its drive connected?" : (j && j.error) || "the engine did not answer");
+  if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
   return j;
 }
 async function run() {
@@ -298,7 +304,7 @@ async function _bake() {
       if (state.looks.indexOf(state.look) >= 0) body.variant = state.look;
       const j = await postJSON("/effect_lut", body, 30000);
       if (rid !== state.rid || gen !== _bakeGen) return null;            // a newer correction or match owns the clip
-      if (!j || !j.ok) throw new Error(j && /unknown rid/.test(j.error) ? "The engine was restarted since this match. Click Match again." : (j && j.error) || "the engine did not answer");
+      if (!j || !j.ok) throw new Error(j && /unknown rid/.test(j.error) ? "This match is no longer open in the engine. Click Match again." : (j && j.error) || "the engine did not answer");
       _lookDone = rev;
       state.slot = j.slot; state.views.after = j.after;
       if (state.tab === "after") $("big").src = j.after;
@@ -404,6 +410,16 @@ function semverGt(a, b) {
 }
 async function _version(ms) {
   try { const j = await getJSON("/version", ms || 2500); return j && j.version ? j : null; } catch (e) { return null; }
+}
+/* Two people logged in on one computer: only the first one's engine runs, and it
+ * writes the looks into that person's folder, where this one's effect never looks. */
+async function _foreignEngine(v) {
+  let me = "";
+  try { me = await HOST.home(); } catch (e) {}
+  const plain = (p) => String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (!v || !v.home || !me || plain(v.home) === plain(me)) return false;
+  setStatus("Another user's colourMatik is running.", "Matches would not show on your clips. Log " + _baseName(v.home) + " out of this computer, then click \"Start engine\".", "error");
+  return true;
 }
 async function _engineVersion() { const v = await _version(3000); return v ? v.version : LOCAL_VERSION; }
 /* A newer release always wins: a panel that once failed to reinstall used to ask
@@ -574,9 +590,10 @@ setStatus("", "Pick the look you want, then the " + HOST.item + " to change.", "
 /* The engine needs a moment after login, an install or an update. */
 (async function engineWait() {
   for (let i = 0; ; i++) {
-    if (await _version(2500)) {
+    const v = await _version(2500);
+    if (v) {
       _engineLink(true); _sizeCards(); loadLibrary();
-      if (i > 0 && !_busy) setStatus("Ready.", "Pick the look you want, then the " + HOST.item + " to change.", "idle");
+      if (!(await _foreignEngine(v)) && i > 0 && !_busy) setStatus("Ready.", "Pick the look you want, then the " + HOST.item + " to change.", "idle");
       if (!_autoChecked) autoUpdateCheck();
       return;
     }

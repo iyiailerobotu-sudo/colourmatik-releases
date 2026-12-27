@@ -16,7 +16,7 @@ function premiere(opt) {                       // the built Premiere panel; opt.
   const answer = (path, body) => {
     const own = eng.handle && eng.handle(path, body);
     if (own) return own;
-    if (path === "/version") return { name: "colourMatik", version: eng.version };
+    if (path === "/version") return { name: "colourMatik", version: eng.version, home: eng.home };
     if (path === "/update_check") return { ok: true, version: eng.latest };
     if (path === "/match_paths") return { ok: true, rid: "r" + log.length, method: "scene", info: { kind: "scene", confidence: "high" }, looks: [], views: { after: "data:a" } };
     if (path === "/effect_lut") return { ok: true, slot: ++slot, after: "data:w" };
@@ -165,6 +165,13 @@ const T = {
     const off = p.status(); p.eng.up = true; await wait(500);
     check("an engine started after the panel gave up is noticed: header, picture, saved looks, updates", /engine is off/i.test(off) && none === "No preview for this clip" && p.el("engine-state").textContent === "Ready" &&
       p.el("refImg").src === "data:x" && p.calls("/library_list").length > 0 && p.calls("/update_check").length === 1, [off, none, p.el("engine-state").textContent, p.log.map((l) => l[0])]);
+  },
+  async messages() {
+    const p = premiere({ pr: { timeline: [clip({ path: "/a.mov" })] }, engine: { home: "/Users/x/", handle: (path) => path === "/frame" && { ok: false, error: "'a.mov' was not found. Is its drive connected?" } } });
+    await wait(80); const calm = p.status(); await p.click("srcBtn"); await wait(30);
+    check("a clip that cannot be read is said when it is picked", /Can't read this clip\. 'a\.mov' was not found/.test(p.status()), p.status());
+    const q = premiere({ engine: { home: "/Users/anna" } }); await wait(80);
+    check("another user's engine on this computer is said, one's own is not", /Another user's colourMatik.*Log anna out/.test(q.status()) && !/Another/.test(calm), [calm, q.status()]);
   },
   async ae() {
     let a = afterEffects(), L = a.layer({ source: a.footage(), startTime: 3, inPoint: 15, outPoint: 20 }); a.comp.selectedLayers = [L];

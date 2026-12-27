@@ -2,10 +2,12 @@
 installed, else the static binary bundled by the imageio-ffmpeg pip package, so a
 fresh machine needs NO ffmpeg install."""
 from __future__ import annotations
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 import numpy as np
 import imageio.v3 as iio
@@ -46,6 +48,49 @@ MAX_SIDE = 1920
 POOL_SIDE = 960        # several frames of one clip: colours are read from them, never pixels
 
 
+class MediaError(ValueError):
+    """The clip cannot be read; the text says why, for the person who picked it."""
+
+
+class MediaTimeout(MediaError):
+    """The file did not answer in time (a network drive that dropped)."""
+
+
+def check_file(path: str | Path) -> None:
+    """Say plainly why a clip cannot be opened, before any decoder guesses."""
+    name = Path(path).name
+    # In a thread: on a network drive that dropped, opening a file can take for ever.
+    got: list = []
+    def look():
+        try:
+            with open(path, "rb") as f:
+                got.append(f.read(1))
+        except Exception as e:
+            got.append(e)
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    t.join(_READ_TIMEOUT / 2)
+    if not got:
+        raise MediaTimeout(f"'{name}' did not answer. Is its drive connected?")
+    try:
+        if isinstance(got[0], Exception):
+            raise got[0]
+        if got[0]:
+            return
+    except FileNotFoundError:
+        raise MediaError(f"'{name}' was not found. Is its drive connected?") from None
+    except PermissionError:
+        if os.name == "nt":
+            raise MediaError(f"Windows does not let colourMatik read '{name}'. Close any program that is still writing it, then try again.") from None
+        raise MediaError(f"macOS does not let colourMatik read '{name}'. Open System Settings > Privacy & Security > Files and Folders "
+                         "and switch everything on for python, then try again.") from None
+    except IsADirectoryError:
+        raise MediaError(f"'{name}' is a folder, not a clip.") from None
+    except OSError as e:
+        raise MediaError(f"'{name}' could not be opened ({e.strerror or e}). Is its drive connected?") from None
+    raise MediaError(f"'{name}' is empty (0 bytes). Is it still being copied?")
+
+
 def _cap_size(arr: np.ndarray, max_side: int | None = MAX_SIDE) -> np.ndarray:
     """Area-downscale an (H,W,3) frame so its long side is <= max_side (no-op otherwise)."""
     if not max_side or arr.ndim != 3:
@@ -66,18 +111,44 @@ def _cap_size(arr: np.ndarray, max_side: int | None = MAX_SIDE) -> np.ndarray:
         return a.astype(arr.dtype) if np.issubdtype(arr.dtype, np.floating) else np.round(a).astype(arr.dtype)
 
 
+def _cmyk_as_rgb(path: str | Path) -> np.ndarray | None:
+    """A picture made for print: its four channels are inks, not RGB and alpha."""
+    if Path(path).suffix.lower() not in (".jpg", ".jpeg", ".tif", ".tiff"):
+        return None
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            if im.mode != "CMYK":
+                return None
+            icc = im.info.get("icc_profile")
+            if icc:
+                try:
+                    import io as _io
+                    from PIL import ImageCms
+                    im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(_io.BytesIO(icc)),
+                                                   ImageCms.createProfile("sRGB"), outputMode="RGB")
+                except Exception:
+                    pass
+            return np.asarray(im.convert("RGB"), dtype=np.float64) / 255.0
+    except Exception:
+        return None                 # not something Pillow opens: the reader below decides
+
+
 def load_image(path: str | Path) -> np.ndarray:
     """Load an image as display-encoded float RGB in [0,1], shape (H,W,3)."""
     try:
+        cmyk = _cmyk_as_rgb(path)
+        if cmyk is not None:
+            return cmyk
         # index=0: only the first picture. Without it a video that reaches this
         # reader is decoded whole (30 s of 720p took 5 GB).
         arr = iio.imread(path, index=0)
     except Exception as e:
         name = Path(path).name
-        raise ValueError(
-            f"Couldn't read '{name}' as a video/image. Pick a plain video or still "
-            f"clip — After Effects comps (.aep), nested sequences, titles/graphics and "
-            f"offline clips can't be sampled directly."
+        raise MediaError(
+            f"Couldn't read '{name}' as a video or image. Pick a plain video or still "
+            f"clip: After Effects projects (.aep), nested sequences, titles and "
+            f"graphics can't be read directly."
         ) from e
     while arr.ndim > 3:              # some readers still give (N,H,W,C)
         arr = arr[0]
@@ -124,7 +195,21 @@ def _parse_ffmpeg_banner(stderr: str) -> dict:
                 info["color_transfer"] = parts[2] if len(parts) > 2 else parts[0]
             elif tok.startswith(("bt", "smpte", "fcc", "arib", "iec", "ycgco")):
                 info["color_space"] = info["color_primaries"] = info["color_transfer"] = tok
+        f = re.search(r"Video:.*?,\s*(\d+(?:\.\d+)?)(k?) fps", stderr)
+        if f:
+            info["fps"] = float(f.group(1)) * (1000 if f.group(2) else 1)
+    elif re.search(r"Stream #.*Audio:", stderr) and "Video:" not in stderr:
+        info["sound_only"] = True
     return info
+
+
+def _ratio(text) -> float:
+    """ffprobe's "30000/1001" as a number; 0 when it does not know."""
+    try:
+        a, _, b = str(text).partition("/")
+        return float(a) / float(b or 1)
+    except (ValueError, ZeroDivisionError):
+        return 0.0
 
 
 def _probe_video(video: str | Path) -> dict:
@@ -145,16 +230,22 @@ def _probe_video(video: str | Path) -> dict:
             out = subprocess.run(
                 ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                  "stream=width,height,pix_fmt,color_range,color_space,color_transfer,"
-                 "color_primaries:format=duration", "-of", "json", str(video)],
+                 "color_primaries,avg_frame_rate,r_frame_rate:format=duration", "-of", "json", str(video)],
                 capture_output=True, check=True, timeout=30,
                 encoding="utf-8", errors="replace")       # not the system's code page: "Şehir.mp4"
             j = json.loads(out.stdout or "{}")
             for k, v in (j.get("streams") or [{}])[0].items():
                 if v not in (None, "", "unknown", "unspecified"):
                     info[k] = v
+            fps = _ratio(info.pop("avg_frame_rate", 0)) or _ratio(info.get("r_frame_rate", 0))
+            info.pop("r_frame_rate", None)
+            if fps:
+                info["fps"] = fps
             d = (j.get("format") or {}).get("duration")
             if d not in (None, "", "N/A"):
                 info["duration"] = float(d)
+        except subprocess.TimeoutExpired as e:
+            raise MediaTimeout(f"'{p.name}' did not answer. Is its drive connected?") from e
         except Exception:
             info = {}
     if "duration" not in info or "pix_fmt" not in info:
@@ -163,6 +254,8 @@ def _probe_video(video: str | Path) -> dict:
                                  capture_output=True, timeout=30, encoding="utf-8", errors="replace")
             for k, v in _parse_ffmpeg_banner(out.stderr).items():
                 info.setdefault(k, v)
+        except subprocess.TimeoutExpired as e:             # every frame would only wait again
+            raise MediaTimeout(f"'{p.name}' did not answer. Is its drive connected?") from e
         except Exception:
             pass
     if info:                            # a drive that was asleep must not count as "no tags" all day
@@ -212,7 +305,9 @@ def _decode_plan(info: dict) -> tuple[list, str | None]:
     else:
         matrix = _SWS_MATRIX.get(csp) or ("bt2020" if prim == "bt2020" else "bt709" if (h >= 720 or w >= 1280) else "bt601")
         hdr_trc = None
-    args = ["-vf", f"scale=in_color_matrix={matrix}:in_range={rng}:out_range=pc"]
+    # The flags: without them the ffmpeg that ships with colourMatik rounds every
+    # channel down, and video came out 2/255 darker than the same picture as a PNG.
+    args = ["-vf", f"scale=in_color_matrix={matrix}:in_range={rng}:out_range=pc:flags=bicubic+accurate_rnd+full_chroma_int"]
     if hdr:
         args += ["-pix_fmt", "rgb48be"]        # keep the HDR signal's precision for tone-mapping
     return args, hdr_trc
@@ -265,18 +360,25 @@ def _strip_black_bars(img: np.ndarray) -> np.ndarray:
     if h < 32 or w < 32:
         return img
     luma = img.mean(axis=2)
-    def run(means, stds, cap):
+    def run(means, stds, cap, dark=0.03):
         k = 0
         for m, s in zip(means, stds):
-            if m < 0.03 and s < 0.015:
+            if m < dark and s < 0.015 and (dark == 0.03 or abs(m - means[0]) < 0.01):
                 k += 1
             else:
                 break
         return k if 2 <= k <= cap else 0
-    top = run(luma.mean(axis=1), luma.std(axis=1), int(h * 0.35))
-    bot = run(luma.mean(axis=1)[::-1], luma.std(axis=1)[::-1], int(h * 0.35))
-    left = run(luma.mean(axis=0), luma.std(axis=0), int(w * 0.35))
-    right = run(luma.mean(axis=0)[::-1], luma.std(axis=0)[::-1], int(w * 0.35))
+    def both(means, stds, cap):
+        a, b = run(means, stds, cap), run(means[::-1], stds[::-1], cap)
+        if a or b:
+            return a, b
+        # A grade that lifts the blacks lifts the bars too: grey ones count when they
+        # are the same on both sides. Left in, a graded copy was no longer recognised
+        # as the same picture as its original.
+        a, b = run(means, stds, cap, 0.2), run(means[::-1], stds[::-1], cap, 0.2)
+        return (a, b) if a and b and abs(a - b) <= 2 and abs(means[0] - means[-1]) < 0.01 else (0, 0)
+    top, bot = both(luma.mean(axis=1), luma.std(axis=1), int(h * 0.35))
+    left, right = both(luma.mean(axis=0), luma.std(axis=0), int(w * 0.35))
     if top + bot >= h - 16 or left + right >= w - 16:
         return img
     # the row where a bar ends is half bar, half picture: leave it out as well
@@ -307,18 +409,41 @@ def _keep_dominant(frames: list, n: int) -> list:
     return [frames[i] for i in keep]
 
 
-class MediaTimeout(ValueError):
-    """The file did not answer in time (a network drive that dropped)."""
-
-
 _READ_TIMEOUT = 60       # seconds for one frame
+# Files without an index: ffmpeg lands behind the right key frame, up to seconds late.
+_NO_INDEX = {".mts", ".m2ts", ".m2t", ".ts", ".mpg", ".mpeg", ".vob", ".mod", ".tod"}
+
+
+def _seek(video: str | Path, t: float, info: dict) -> list:
+    """ffmpeg's input arguments for the frame that is on screen at `t`.
+
+    ffmpeg gives the first frame AT OR AFTER the time it is asked for, and a frame
+    stays on screen until the next one: asking for `t` itself gave the next frame at
+    almost every second position (24, 30 and 60 fps). So it is asked for what comes
+    just after the previous frame's time."""
+    fps = float(info.get("fps") or 0)
+    fps = fps if 1.0 <= fps <= 1000.0 else 0.0
+    ext = Path(video).suffix.lower()
+    if fps and ext in (".avi", ".mxf"):     # these count in whole frames, and ffmpeg rounds to the nearest one
+        s = (np.floor(t * fps + 0.025) - 0.25) / fps
+    else:
+        s = t - (1.0 / fps - 0.001 if fps else 0.0005)
+    s = max(0.0, float(s))
+    # Every ffmpeg takes a thread per core, and each holds whole frames: a match of
+    # two 8K clips used 11 GB.
+    size = int(info.get("width", 0) or 0) * int(info.get("height", 0) or 0)
+    args = ["-threads", "2" if size > 5000 * 2600 else "4"] if size >= 3840 * 1600 else []
+    if ext in _NO_INDEX:
+        pre = max(0.0, s - 12.0)            # land well before it, then decode up to it
+        return args + ["-ss", f"{pre:.6f}", "-i", str(video), "-ss", f"{s - pre:.6f}"]
+    return args + ["-ss", f"{s:.6f}", "-i", str(video)]
 
 
 def _frame_at(video: str | Path, t: float, max_side: int | None) -> np.ndarray | None:
     """The frame at `t`; None when ffmpeg opens the file but has no picture there."""
-    extra, hdr_trc = _decode_plan(_probe_video(video))
-    base = [_ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", f"{t:.3f}",
-            "-i", str(video), "-frames:v", "1"]
+    info = _probe_video(video)
+    extra, hdr_trc = _decode_plan(info)
+    base = [_ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", *_seek(video, t, info), "-frames:v", "1"]
     # Fast path: the frame comes back through a pipe as a PPM (raw bytes with a
     # header that carries the REAL output size, so a phone clip that ffmpeg
     # auto-rotates cannot be misread) - no temp file, no PNG encode/decode.
@@ -358,33 +483,38 @@ def extract_frame(video: str | Path, t: float | None = None,
     name = Path(video).name
     if Path(video).suffix.lower() in (".heic", ".heif"):
         # ffmpeg gives one 512 px tile of these, never the picture
-        raise ValueError(f"'{name}' is a HEIC photo, which can't be read. Save it as JPEG or PNG and use that.")
+        raise MediaError(f"'{name}' is a HEIC photo, which can't be read. Save it as JPEG or PNG and use that.")
     dur = _probe_duration(video)
+    if _probe_video(video).get("sound_only"):
+        raise MediaError(f"'{name}' has only sound, no picture.")
+    first = []
     if t is None:
         t = (dur / 2.0) if dur else 0.5
     elif dur:
-        # clamp into the clip, staying a frame's-worth clear of the end (seeking to
-        # the very last millisecond yields no frame on most codecs)
-        margin = 0.1 if dur > 1.0 else max(1e-3, dur * 0.1)
+        if dur - 1.0 < t < dur + 1.0 and Path(video).suffix.lower() in _NO_INDEX:
+            first = [max(0.0, float(t))]        # the length of these is an estimate, often some frames short
+        # clamp into the clip: the end itself is no frame's time any more
+        fps = float(_probe_video(video).get("fps") or 0)
+        margin = 0.5 / fps if 1.0 <= fps <= 1000.0 and dur * fps > 2 else 0.1 if dur > 1.0 else max(1e-3, dur * 0.1)
         t = max(0.0, min(float(t), dur - margin))
     else:
         t = max(0.0, float(t))
     # No picture there: the sound runs longer than the picture, the copy is not
     # finished, or it is a still without a length (PSD, DPX) that only has t = 0.
     # Take the nearest earlier frame there is.
-    for at in [t] + ([t * k for k in (0.9, 0.75, 0.5, 0.25)] if dur else []) + [0.0]:
+    for at in first + [t] + ([max(0.0, t - 0.25)] + [t * k for k in (0.9, 0.75, 0.5, 0.25)] if dur else []) + [0.0]:
         try:
             img = _frame_at(video, at, max_side)
         except subprocess.TimeoutExpired as e:
             raise MediaTimeout(f"'{name}' did not answer. Is its drive connected?") from e
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            raise ValueError(
-                f"Couldn't extract a frame from '{name}' — the clip may be "
-                f"corrupt, an unsupported codec, or offline."
+            raise MediaError(
+                f"Couldn't read a picture from '{name}'. The file may be damaged "
+                f"or in a format colourMatik can't read."
             ) from e
         if img is not None:
             return img
-    raise ValueError(f"Couldn't read a frame from '{name}' — there is no picture in it.")
+    raise MediaError(f"Couldn't read a picture from '{name}': there is none in it.")
 
 
 def _parse_ppm(data: bytes, max_side: int | None = None) -> np.ndarray | None:
@@ -487,6 +617,7 @@ def load_any(path: str | Path, t: float | None = None, frames: int = 1,
     fall back to the image reader before giving up, so a mislabelled still
     (say a .heic) still has a chance.
     """
+    check_file(path)
     if Path(path).suffix.lower() in IMAGE_EXTS:
         return _cap_size(load_image(path), max_side)
     try:

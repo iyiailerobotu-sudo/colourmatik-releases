@@ -836,8 +836,10 @@ def test_slot_retention():
         st = W._gc_slots(now=now)
         left = sorted(int(p.stem.split("_")[1]) for p in d.glob("slot_*.cube"))
         check("keeps each match's result and its last two states", {1, 4, 5} <= set(left), f"(left {left})")
-        check("drops old intermediate slider steps", 2 not in left and 3 not in left, f"(left {left})")
-        check("drops a draft once its final exists", 6 not in left, f"(left {left})")
+        check("nothing goes while there is room: a copy of the clip may use a slider step", len(left) == 12, f"(left {left})")
+        W._SLOT_BUDGET = 9500
+        st = W._gc_slots(now=now); left = sorted(int(p.stem.split("_")[1]) for p in d.glob("slot_*.cube"))
+        check("over budget: a replaced draft and old slider steps go first, oldest first, no more than needed", left == [1, 4, 5, 7, 8, 9, 10, 11, 12] and st["deleted"] == 3, f"(left {left})")
         check("keeps a draft whose refine never finished", 7 in left, f"(left {left})")
         check("keeps pre-index (legacy) slots", 8 in left, f"(left {left})")
         check("keeps young superseded slots (undo window)", {9, 10, 11, 12} <= set(left), f"(left {left})")
@@ -853,6 +855,147 @@ def test_slot_retention():
         check("empty slot folder is fine", W._gc_slots(now=now)["files"] == 0)
     finally:
         W._SLOT_DIR, W._SLOT_INDEX, W._SLOT_BUDGET = old_dir, old_idx, old_budget
+
+
+def test_slot_numbers():
+    """Slot numbers of two computers do not meet, and the effect reads a slot in
+    every language the host may be switched to."""
+    print("\n=== 7b. Slot numbers and slot files ===")
+    import os, shutil, subprocess, sys, tempfile
+    from colourmatik import webapp as W
+    from colourmatik.lut import write_cube
+    saved = W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        try:
+            first = []
+            for name in ("one", "two", "old"):
+                W._SLOT_DIR = d / name; W._SLOT_COUNTER = W._SLOT_DIR / ".next_slot"; W._SLOT_INDEX = W._SLOT_DIR / "slots.jsonl"
+                W._SLOT_DIR.mkdir()
+                if name == "old":
+                    W._SLOT_COUNTER.write_text("412"); (W._SLOT_DIR / "slot_430.cube").write_text("x")
+                n = [W._next_slot() for _ in range(3)]
+                check(f"{name}: numbers go on one by one", n == list(range(n[0], n[0] + 3)) and 0 < n[0] <= 99999, f"({n})")
+                first.append(n[0])
+            check("two computers count in different places, an old one goes on above its own", len({f // 10 for f in first}) == 3 and first[2] > 430, f"({first})")
+        finally:
+            W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX = saved
+        lut = np.random.default_rng(0).random((65, 65, 65, 3)) * 1.1 - .05
+        home = d / "Library/Application Support/colourMatik"; home.mkdir(parents=True)
+        write_cube(home / "slot_1.cube", lut, whole=True)
+        check("a slot file is the same look", np.abs(np.loadtxt(home / "slot_1.cube", skiprows=5).reshape(65, 65, 65, 3).transpose(2, 1, 0, 3) - lut).max() < 1e-6)
+        if sys.platform == "darwin" and shutil.which("clang++"):
+            cpp = (Path(__file__).resolve().parents[1] / "colourmatik-fx/colourMatik.cpp").read_text()
+            part = cpp[cpp.index("static void cm_lut_path"):cpp.index("// ---- Per-thread LUT cache")]
+            (d / "t.cpp").write_text("#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <cmath>\n#include <clocale>\ntypedef int A_long;\n#define CM_LUT_MAX 65\n#define CM_LUT_N3MAX (65*65*65)\n"
+                                     + part + "\nstatic float a[CM_LUT_N3MAX*3];\nint main(int c, char **v) { int n = 0; for (int i = 1; i < c; i++) { setlocale(LC_ALL, v[i]); int ok = cm_load_lut_buf(1, a, &n);"
+                                     " printf(\"%d %d \", ok, n); setlocale(LC_ALL, \"C\"); printf(\"%.6f\\n\", a[4]); } }")
+            subprocess.run(["clang++", "-w", "-o", str(d / "t"), str(d / "t.cpp")], check=True, capture_output=True)
+            got = subprocess.run([str(d / "t"), "C", "tr_TR.UTF-8", "de_DE.UTF-8"], env={"HOME": str(d)}, capture_output=True, text=True).stdout.split("\n")[:3]
+            check("the effect reads it also where 0.5 is written 0,5", got == [f"1 65 {round(lut[1, 0, 0, 1], 6):.6f}"] * 3, f"({got})")
+
+
+def test_right_frame():
+    """The frame on screen at the playhead, not its neighbour (until 2.0.1 almost
+    every second position gave the next one, camcorder files seconds later ones)."""
+    print("\n=== 21b. The frame under the playhead ===")
+    import subprocess, tempfile
+    from concurrent.futures import ThreadPoolExecutor
+    from colourmatik import io as cmio
+    ff = cmio._ffmpeg_exe()
+    h264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-bf", "2"]
+    kinds = [("film.mp4", "24000/1001", h264), ("ntsc.mov", "30000/1001", ["-c:v", "prores_ks"]), ("p60.mkv", "60", h264 + ["-g", "120"]), ("pal.mp4", "25", h264),
+             ("avchd.mts", "30000/1001", h264 + ["-g", "15", "-f", "mpegts"]), ("phone.ts", "30", h264 + ["-g", "250", "-f", "mpegts"]),
+             ("dvd.mpg", "25", ["-c:v", "mpeg2video", "-g", "12", "-b:v", "8M"]), ("mj.avi", "25", ["-c:v", "mjpeg", "-q:v", "2"]), ("x.mxf", "25", ["-c:v", "mpeg2video", "-g", "12", "-bf", "2", "-b:v", "20M"])]
+    with tempfile.TemporaryDirectory() as td:
+        def one(k):
+            name, rate, enc = k; f = Path(td) / name; fps = cmio._ratio(rate)
+            subprocess.run([ff, "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", f"color=black:s=320x180:r={rate}", "-frames:v", "300", "-vf",
+                            "geq=lum='if(gt(mod(floor(N/pow(2,floor(X/32))),2),0),235,16)':cb=128:cr=128,format=yuv420p", *enc, str(f)], check=True)
+            off = []
+            for n in (0, 1, 2, 37, 101, 163, 250, 299):
+                for late in (0.0, -4e-7, 0.9 / fps):            # its first instant, the same rounded down, just before the next
+                    row = cmio.extract_frame(f, max(0.0, n / fps + late))[90]
+                    off.append(sum(int(row[i * 32 + 16].mean() > .5) << i for i in range(10)) - n)
+            return name, off
+        with ThreadPoolExecutor(4) as ex:
+            for name, off in ex.map(one, kinds):
+                check(f"{name}: the right frame at every moment", not any(off), f"({off})")
+        f = Path(td) / "grey.mp4"
+        subprocess.run([ff, "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", "color=0x406080:s=1280x720:r=25:d=0.2", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264",
+                        "-qp", "0", "-colorspace", "bt709", str(f)], check=True)
+        got = cmio.extract_frame(f, 0.0).reshape(-1, 3).mean(0) * 255
+        check("a video's colours are read as bright as they are", np.abs(got - [64, 96, 128]).max() < 1.2, f"({got.round(2)})")
+
+
+def test_clear_errors():
+    """What a person reads when a clip cannot be used; the saved looks survive a
+    bad moment; other websites and names stay out."""
+    print("\n=== 21c. Clear errors, safe lists ===")
+    import json, os, shutil, socket, subprocess, tempfile, threading, time
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    from colourmatik import io as cmio, webapp as W
+    ff = cmio._ffmpeg_exe(); c = TestClient(W.app, base_url="http://127.0.0.1:8765")
+    saved = W._LIB_DIR, W._LIB_JSON, W._UPDATE_CACHE, W._fetch_latest, W._SLOT_DIR, W.WORK
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td); why = lambda p: c.post("/frame", json={"path": str(p)}).json().get("error", "")
+        rgb = np.dstack([np.tile(np.linspace(0, 255, 320), (180, 1)), np.full((180, 320), 90), np.tile(np.linspace(255, 0, 320), (180, 1))]).astype("uint8")
+        Image.fromarray(rgb).save(d / "ok.png"); Image.fromarray(rgb).convert("CMYK").save(d / "print.jpg", quality=95); (d / "empty.mov").write_bytes(b"")
+        subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", str(d / "song.m4a")], check=True)
+        (d / "junk.mov").write_bytes(b"not a film" * 100)
+        said = {"missing": why(d / "gone.mov"), "empty": why(d / "empty.mov"), "sound": why(d / "song.m4a"), "folder": why(d), "junk": why(d / "junk.mov"), "long": why(d / ("x" * 300 + ".mov"))}
+        check("each reason has its own sentence, with the clip's name", "'gone.mov' was not found" in said["missing"] and "'empty.mov' is empty" in said["empty"] and "only sound" in said["sound"]
+              and "damaged" in said["junk"] and all(said.values()) and not any("Error" in v and "Errno" in v for v in said.values()), str(said))
+        if os.name != "nt" and os.geteuid():
+            shutil.copy(d / "ok.png", d / "locked.png"); os.chmod(d / "locked.png", 0)
+            check("a clip macOS does not let us read says where to allow it", "Privacy & Security" in why(d / "locked.png"), why(d / "locked.png"))
+        m = c.post("/match_paths", json={"source_path": str(d / "ok.png"), "reference_path": str(d / "gone.mov")}).json()
+        check("a match says which of the two clips is missing", "'gone.mov'" in m["error"], m["error"])
+        check("a picture made for print (CMYK) is read in its own colours", np.abs(cmio.load_any(d / "print.jpg") - rgb / 255).mean() < .06, f"({np.abs(cmio.load_any(d / 'print.jpg') - rgb / 255).mean():.3f})")
+        bars = np.full((360, 640, 3), .08); bars[45:-45] = np.random.default_rng(1).random((270, 640, 3))
+        check("bars that a grade made grey are taken off too, a plain dark picture is not", cmio._strip_black_bars(bars).shape[0] <= 270 and cmio._strip_black_bars(np.random.default_rng(1).random((360, 640, 3)) * .1).shape[0] == 360)
+        W._LIB_DIR = d / "lib"; W._LIB_JSON = d / "lib/library.json"
+        try:
+            for i in range(5):
+                c.post("/library_add", json={"path": str(d / "ok.png")})
+            ids = [i["id"] for i in W._lib_load()]
+            ts = [threading.Thread(target=lambda i=i: codes.append(c.post("/library_del", json={"id": i}).status_code)) for i in ids[:4]]; codes = []
+            [t.start() for t in ts]; [t.join() for t in ts]
+            check("looks removed at the same moment: all gone, no error", codes == [200] * 4 and [i["id"] for i in W._lib_load()] == ids[4:], f"({codes})")
+            real = Path.read_bytes
+            Path.read_bytes = lambda s: (_ for _ in ()).throw(PermissionError(13, "busy")) if s.name == "library.json" else real(s)
+            try:
+                a = c.post("/library_add", json={"path": str(d / "ok.png")}).json(); l = c.get("/library_list").json()
+            finally:
+                Path.read_bytes = real
+            check("a list that cannot be read for a moment is not written over", not a["ok"] and not l["ok"] and len(W._lib_load()) == 1)
+            W._lib_save([{"id": "0" * 12, "path": "x", "name": "x"}] * 60)
+            a = c.post("/library_add", json={"path": str(d / "ok.png")}).json()
+            check("a full list says so instead of dropping the oldest", not a["ok"] and "60 looks" in a["error"] and len(W._lib_load()) == 60, str(a))
+            W._LIB_JSON.write_text("{broken"); check("a damaged list is kept aside", W._lib_load() == [] and (d / "lib/library.damaged.json").exists())
+            # the update check
+            W._SLOT_DIR = d; W._UPDATE_CACHE = d / "u.json"; calls = []
+            def fetch(etag=""):
+                calls.append(1); raise OSError("offline")
+            W._fetch_latest = fetch
+            good = {"source": "r2:" + W._platform_key(), "checked_at": time.time() - 90000, "latest": {"version": "1.0.0", "url": "u"}, "etag": "", "error": None}
+            W._UPDATE_CACHE.write_text(json.dumps(good)); quiet = c.get("/update_check").json(); hand = c.get("/update_check?force=1").json()
+            check("no connection: \"Check for updates\" says so, the quiet check keeps what it knew", quiet["ok"] and quiet["version"] == "1.0.0" and not hand["ok"], str([quiet, hand]))
+            old = json.loads(W._UPDATE_CACHE.read_text()); old["checked_at"] = time.time() - 70; W._UPDATE_CACHE.write_text(json.dumps(old)); n = len(calls); c.get("/update_check?force=1")
+            old["checked_at"] = "yesterday"; W._UPDATE_CACHE.write_text(json.dumps(old)); r = c.get("/update_check")
+            check("a failed check is tried again a minute later, and a broken note is no obstacle", len(calls) == n + 2 and r.status_code == 200, f"({n} -> {len(calls)})")
+            W.WORK = d / "work"; W.WORK.mkdir()
+            with open(d / "ok.png", "rb") as a1, open(d / "print.jpg", "rb") as a2:
+                j = c.post("/match", files={"source": ("a.png", a1), "reference": ("b.jpg", a2)}).json()
+            check("the web page's copies of the clips are gone after the match, the look is there", j.get("ok") and not list(W.WORK.rglob("in_*")) and list(W.WORK.rglob("*.cube")), str(j.get("error")))
+        finally:
+            W._LIB_DIR, W._LIB_JSON, W._UPDATE_CACHE, W._fetch_latest, W._SLOT_DIR, W.WORK = saved
+    check("a website that gives this computer its own name gets nothing", c.get("/library_list", headers={"Host": "evil.example:8765"}).status_code == 403 and
+          c.get("/version", headers={"Host": "127.0.0.1:8765"}).status_code == 200 and c.get("/version", headers={"Host": "localhost:8765"}).json()["home"])
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); port = s.getsockname()[1]; done = []
+    t = threading.Thread(target=lambda: (W._wait_for_port("127.0.0.1", port), done.append(1)), daemon=True); t.start(); time.sleep(.5); waited = not done; s.close(); t.join(5)
+    check("a taken port is waited for, not died on", waited and bool(done))
 
 
 def test_frame_cap_and_solver():
@@ -1398,7 +1541,7 @@ def test_scene_match():
     d = Path(tempfile.mkdtemp()); saved = W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX, W._MATCH_LOG, W._install_lut
     W._SLOT_DIR, W._SLOT_COUNTER, W._SLOT_INDEX, W._MATCH_LOG, W._install_lut = d / "s", d / "s/.next", d / "s/slots.jsonl", d / "m.log", lambda *a, **k: None
     try:
-        c = TestClient(W.app)
+        c = TestClient(W.app, base_url="http://127.0.0.1:8765")
         for n, im in (("wide.png", wide), ("close.png", grades["warmer"](close))):
             Image.fromarray((np.clip(im, 0, 1) * 255 + .5).astype("uint8")).save(d / n)
         f = c.post("/frame", json={"path": str(d / "close.png")}).json()
@@ -1565,6 +1708,7 @@ if __name__ == "__main__":
     test_decode_plan()
     test_robustness()
     test_slot_retention()
+    test_slot_numbers()
     test_frame_cap_and_solver()
     test_update_check()
     test_github_policy()
@@ -1579,6 +1723,8 @@ if __name__ == "__main__":
     test_scene_match()
     test_names()
     test_odd_media()
+    test_right_frame()
+    test_clear_errors()
     test_panels()
     print("\n" + ("=" * 48))
     if FAILS:

@@ -75,6 +75,7 @@ var HOST = {
              layer: s.layerIndex || 0, comp: s.compId || 0, layerName: s.layerName || null, layerId: s.layerId || 0,
              many: s.many || 1, effects: s.effects || 0, matched: !!s.matched };
   },
+  home: async function () { return _req("os").homedir(); },
   canApply: function (clip) { return !!(clip && clip.layer); },
   apply: async function (clip, slot, strength) {
     var r = await evalHost("cm_apply(" + parseInt(slot, 10) + ", " + (parseInt(strength, 10) || 0) + ", " + clip.layer + ", " + clip.comp + ", " + jsArg(clip.layerName) + ", " + (clip.layerId || 0) + ")");
@@ -86,7 +87,7 @@ var HOST = {
       var cp = _req("child_process"), os = _req("os"), home = os.homedir();
       if (os.platform() === "win32") {
         var root = home + "\\colourMatik\\", py = root + ".venv\\Scripts\\pythonw.exe";
-        if (!_req("fs").existsSync(py)) return "Run colourMatik Setup again.";
+        if (!_req("fs").existsSync(py)) return "The engine's Python is missing";
         cp.spawn(py, ["-I", root + "windows\\keeper.py"], { cwd: root, detached: true, stdio: "ignore" }).unref();
       }
       else cp.spawn("/usr/bin/open", [home + "/colourMatik/mac/colourMatik Engine.app"], { detached: true, stdio: "ignore" }).unref();

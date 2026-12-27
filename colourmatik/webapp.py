@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -46,6 +47,11 @@ async def _block_foreign_websites(request, call_next):
     able to drive it (a browser tab can reach 127.0.0.1). Browsers always send an
     Origin header on cross-origin requests; the UXP panel and local tools send
     none (or a non-http scheme). Block only http(s) origins that aren't local."""
+    # The address must be this computer's own name: a website can point ITS name at
+    # 127.0.0.1, and its page then counts as "same origin" and sends no Origin.
+    host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+    if host not in ("", "127.0.0.1", "localhost", "::1"):
+        return JSONResponse({"ok": False, "error": "forbidden host"}, status_code=403)
     origin = request.headers.get("origin", "")
     # A LOCAL html file opened in a browser sends Origin: null — that is still a
     # web page driving the engine (arbitrary path reads, library deletion,
@@ -60,6 +66,18 @@ async def _block_foreign_websites(request, call_next):
     return await call_next(request)
 WORK = Path(tempfile.gettempdir()) / "colourmatik_web"
 WORK.mkdir(exist_ok=True)
+
+
+def _problem(e: BaseException) -> str:
+    """An error as the person at the panel should read it (the log has the rest)."""
+    import errno
+    if isinstance(e, cmio.MediaError):
+        return str(e)
+    if isinstance(e, MemoryError):
+        return "This computer ran out of memory. Close other programs and try again."
+    if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+        return "The disk is full. Free up some space and try again."
+    return f"Something went wrong in the engine ({type(e).__name__}: {e})."
 
 # Every match is appended here as one JSON line (paths, mode, tf, frame times,
 # winner, scores). When a user reports "the colours came out wrong yesterday",
@@ -187,9 +205,10 @@ def _next_slot() -> int:
     with _LOCK:
         _SLOT_DIR.mkdir(parents=True, exist_ok=True)
         try:
-            n = int(_SLOT_COUNTER.read_text().strip())
+            n, *own = _SLOT_COUNTER.read_text().split()
+            n = int(n)
         except Exception:
-            n = 0
+            n, own = 0, []
         # Never fall behind the slot files on disk: if the counter file was lost
         # (partial uninstall, restored backup) but slot_*.cube files survive, a
         # counter restart would REUSE slot numbers that open projects still point
@@ -201,6 +220,11 @@ def _next_slot() -> int:
                            default=0))
         except Exception:
             pass
+        # Every computer counted from 1, so a project opened on another one showed
+        # that computer's looks: a wrong grade, and nobody was told. Each now goes
+        # on from a place of its own, where a foreign number has no file.
+        if not own and n < 80000:
+            n = random.SystemRandom().randrange(n, 90000)
         # Never 0 (0 = the effect's "no LUT" default). NOT a modulo: once a
         # slot_99999.cube existed on disk, `n % 99999 + 1` pinned EVERY later
         # match to slot 1 forever (max(files) kept returning 99999) - and the
@@ -211,7 +235,7 @@ def _next_slot() -> int:
         while (_SLOT_DIR / f"slot_{n}.cube").exists():
             n = 1 if n >= 99999 else n + 1
         try:
-            _SLOT_COUNTER.write_text(str(n))
+            _SLOT_COUNTER.write_text(f"{n} own")
         except Exception:
             pass
         global _SLOT_GC_LAST
@@ -230,15 +254,14 @@ def _next_slot() -> int:
 # The old rule "keep the newest 200 files" therefore wiped the grades of every
 # older project after ~200 applies (a busy day: each Match writes a draft and a
 # final, every slider pause and alternative-look click one more). Retention now
-# follows what can still be referenced:
-#   * every match (rid) keeps its first slot (the result itself) and its last
-#     two (the final state, and the one before it for a Premiere undo);
-#   * a draft is dropped once a later final was written for the same clip (the
-#     panel always replaces it; a crashed refine keeps it);
-#   * other intermediate states (earlier slider / alternative steps) are dropped
-#     after 14 days, long after any undo history is gone;
-#   * possibly-live slots, and slots written before this index existed, are never
-#     touched for 180 days; after that only if the folder exceeds 8 GB, oldest first.
+# follows what can still be referenced, and nothing goes while the folder is under
+# 8 GB (about 1100 looks): a copy of a clip, a duplicated sequence or a project
+# saved under another name keeps the slot its original had at that moment, also
+# when the original's sliders moved on. (Until 2.0.1 those went after 14 days.)
+# Over 8 GB, oldest first:
+#   * a match's intermediate states (all but its first slot and its last two) and
+#     drafts whose final was written, once they are 14 days old;
+#   * then slots older than 180 days.
 # The effect LUT stays 65^3: measured on real footage, 33^3 / 49^3 slots moved
 # some pictures by dE00 4-8 at the 99.9th percentile.
 _SLOT_INDEX = _SLOT_DIR / "slots.jsonl"
@@ -317,28 +340,17 @@ def _gc_slots(now: float | None = None) -> dict:
             elif n not in keep:
                 superseded.add(n)
     stats["superseded"] = len(superseded)
-    for n in superseded:
-        p, mtime, size = files[n]
-        if now - mtime > _SLOT_GRACE_S:
-            try:
-                p.unlink()
-                files.pop(n, None)
-                stats["deleted"] += 1
-            except Exception:
-                pass
     total = sum(v[2] for v in files.values())
-    if total > _SLOT_BUDGET:
-        for n in sorted(files, key=lambda k: files[k][1]):
-            if total <= _SLOT_BUDGET:
-                break
+    for which, keep_s, count in ((superseded, _SLOT_GRACE_S, "deleted"), (None, _SLOT_KEEP_S, "budget_deleted")):
+        for n in sorted(files if which is None else which & files.keys(), key=lambda k: files[k][1]):
             p, mtime, size = files[n]
-            if now - mtime <= _SLOT_KEEP_S:
+            if total <= _SLOT_BUDGET or now - mtime <= keep_s:
                 break                                   # everything after this is younger
             try:
                 p.unlink()
                 total -= size
                 files.pop(n, None)
-                stats["budget_deleted"] += 1
+                stats[count] += 1
             except Exception:
                 pass
     # keep the index proportional to what still exists
@@ -415,8 +427,6 @@ def frame(req: FrameReq):
     """The frame a reference / target card shows: always 16:9, so both cards
     are the same size whatever the clips are."""
     p = Path(req.path)
-    if not p.exists():
-        return JSONResponse({"ok": False, "error": "file not found"}, status_code=404)
     try:
         from PIL import Image as _Im
         t = req.at
@@ -430,7 +440,7 @@ def frame(req: FrameReq):
         return {"ok": True, "img": _jpeg_url(np.asarray(card) / 255.0, 85)}
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 def _frame_is_degenerate(img: np.ndarray) -> bool:
@@ -638,12 +648,15 @@ def do_match(source: UploadFile = File(...), reference: UploadFile = File(...),
     try:
         src_path = _save_upload(source, job)
         ref_path = _save_upload(reference, job)
-        return JSONResponse(_process(src_path, ref_path, mode, tf, frames, job,
-                                     f"colourMatik {Path(source.filename or 'clip').stem}"))
+        done = _process(src_path, ref_path, mode, tf, frames, job,
+                        f"colourMatik {Path(source.filename or 'clip').stem}")
+        for up in (src_path, ref_path):             # whole clips: only the look is needed from here on
+            up.unlink(missing_ok=True)
+        return JSONResponse(done)
     except Exception as e:
         traceback.print_exc()
         shutil.rmtree(job, ignore_errors=True)   # don't leak the work dir on failure
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 class PathReq(BaseModel):
@@ -680,8 +693,8 @@ def match_paths(req: PathReq):
             job.mkdir(parents=True, exist_ok=True)
         src = Path(req.source_path)
         ref = Path(req.reference_path)
-        if not src.exists() or not ref.exists():
-            return JSONResponse({"ok": False, "error": "file not found"}, status_code=400)
+        cmio.check_file(src)
+        cmio.check_file(ref)
         return JSONResponse(_process(src, ref, req.mode, req.tf, req.frames, job,
                                      f"colourMatik {src.stem}", look=req.look,
                                      src_range=(req.source_in, req.source_out),
@@ -694,7 +707,7 @@ def match_paths(req: PathReq):
             _set_progress(req.job_id, 1.0, "error")
         if job is not None:
             shutil.rmtree(job, ignore_errors=True)   # don't leak the work dir on failure
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 @app.get("/progress/{job_id}")
@@ -754,7 +767,7 @@ def alts(rid: str):
         return {"ok": True, "alts": out}
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 @app.post("/effect_lut")
@@ -817,12 +830,12 @@ def effect_lut(req: EffectLutReq):
         lut_fx = resample_lut(lut, _EFFECT_LUT_SIZE)
         slot = _next_slot()
         path = _SLOT_DIR / f"slot_{slot}.cube"
-        write_cube(path, lut_fx, title=f"colourMatik slot {slot}")
+        write_cube(path, lut_fx, title=f"colourMatik slot {slot}", whole=True)
         _record_slot(slot, req.rid, j)
         return {"ok": True, "slot": slot, "path": str(path), "after": _jpeg_url(after)}
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 @app.get("/wipe/{rid}")
@@ -849,7 +862,7 @@ def wipe(rid: str):
         return {"ok": True, "before": _durl(base), "after": _durl(after)}
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 # ---- Reference stills library (the colorist "gallery" idiom) ---------------
@@ -857,13 +870,35 @@ _LIB_DIR = _SLOT_DIR / "library"
 _LIB_JSON = _LIB_DIR / "library.json"
 
 
+_LIB_LOCK = threading.Lock()        # two panels, or a quick double click: one change at a time
+_LIB_MAX = 60
+
+
 def _lib_load() -> list:
+    """The saved looks. Only a list that is not there is an empty one: one that
+    cannot be read right now (a virus scanner, a backup) raises, or the next save
+    would write an empty list over it."""
     import json
-    for enc in ("utf-8", None):         # before 2.0 it was written in the system's own encoding
+    raw = None
+    for wait in (0.1, 0.4, None):
         try:
-            return json.loads(_LIB_JSON.read_text(encoding=enc))
-        except Exception:
+            raw = _LIB_JSON.read_bytes()
+            break
+        except FileNotFoundError:
+            return []
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+    import locale
+    for enc in ("utf-8", locale.getpreferredencoding(False), "cp1252"):     # before 2.0 it was written in the system's own encoding
+        try:
+            got = json.loads(raw.decode(enc))
+            if isinstance(got, list):
+                return got
+        except ValueError:              # (UnicodeDecodeError and JSONDecodeError are both one)
             pass
+    os.replace(_LIB_JSON, _LIB_JSON.with_name("library.damaged.json"))      # kept, and out of the way
     return []
 
 
@@ -886,8 +921,8 @@ def library_add(req: LibAddReq):
     try:
         from PIL import Image
         src = Path(req.path)
-        if not src.exists():
-            return JSONResponse({"ok": False, "error": "file not found"}, status_code=400)
+        if len(_lib_load()) >= _LIB_MAX:
+            raise cmio.MediaError(f"{_LIB_MAX} looks are saved, and there is no room for more. Remove one first: point at it and click its x.")
         frame = cmio.load_any(src, t=req.t, frames=1)
         thumb = Image.fromarray((np.clip(frame, 0, 1) * 255 + 0.5).astype("uint8"))
         k = max(192 / thumb.width, 108 / thumb.height)          # 16:9, cropped: one even strip
@@ -902,21 +937,25 @@ def library_add(req: LibAddReq):
             keep = _LIB_DIR / f"{lid}_frame{src.suffix}"
             shutil.copyfile(src, keep)
             src = keep
-        items = _lib_load()
         # `at`: the frame that was saved. Without it a saved look was sampled
         # all over its clip later, so it was never the look on the thumbnail.
-        items.insert(0, {"id": lid, "path": str(src), "name": name, "at": req.t})
-        _lib_save(items[:60])                      # bounded gallery
+        with _LIB_LOCK:
+            _lib_save([{"id": lid, "path": str(src), "name": name, "at": req.t}, *_lib_load()])
         return {"ok": True, "id": lid}
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 @app.get("/library_list")
 def library_list():
     out = []
-    for it in _lib_load():
+    try:
+        with _LIB_LOCK:
+            items = _lib_load()
+    except OSError as e:
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=503)
+    for it in items:
         tp = _LIB_DIR / f"{it['id']}.jpg"
         if not tp.exists():
             continue
@@ -936,8 +975,11 @@ def library_del(req: LibDelReq):
     import re
     if not re.fullmatch(r"[0-9a-f]{12}", req.id or ""):
         return JSONResponse({"ok": False, "error": "bad id"}, status_code=400)
-    items = [it for it in _lib_load() if it.get("id") != req.id]
-    _lib_save(items)
+    try:
+        with _LIB_LOCK:
+            _lib_save([it for it in _lib_load() if it.get("id") != req.id])
+    except OSError as e:
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=503)
     try:
         for f in [_LIB_DIR / f"{req.id}.jpg", *_LIB_DIR.glob(f"{req.id}_frame.*")]:
             f.unlink(missing_ok=True)
@@ -1011,7 +1053,7 @@ def group_shots(req: GroupShotsReq):
                 "truncated": max(0, len(req.items) - len(items))}
     except Exception as e:
         traceback.print_exc()
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=400)
+        return JSONResponse({"ok": False, "error": _problem(e)}, status_code=400)
 
 
 _UNREADABLE = ("Your Windows user name has a letter the effect cannot read, so this match will not show on the clip. "
@@ -1044,7 +1086,9 @@ def _supervised() -> bool:
 
 @app.get("/version")
 def version():
-    return {"name": "colourMatik", "version": __version__, "supervised": _supervised()}
+    # home: with two people logged in on one computer the second one's panel reaches
+    # the first one's engine, whose looks go where their own effect never sees them.
+    return {"name": "colourMatik", "version": __version__, "supervised": _supervised(), "home": str(Path.home())}
 
 
 @app.post("/restart")
@@ -1056,9 +1100,11 @@ def restart():
     import subprocess
     root = Path(__file__).resolve().parents[1]
     sup = _supervised()
-    if not sup:
+    if not sup or os.name == "nt":
         try:
             if os.name == "nt":
+                # Always: the keeper that started this engine may be gone (somebody
+                # ended "Python" in Task Manager). One too many leaves by itself.
                 pyw, keeper = root / ".venv" / "Scripts" / "pythonw.exe", root / "windows" / "keeper.py"
                 if not (pyw.exists() and keeper.exists()):
                     return JSONResponse({"ok": False, "error": "the engine keeper is missing - run colourMatik Setup again"}, status_code=409)
@@ -1079,7 +1125,7 @@ def restart():
                 if not held:
                     return JSONResponse({"ok": False, "error": "macOS did not take the engine's login item - check System Settings > General > Login Items"}, status_code=409)
         except Exception as e:
-            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
+            return JSONResponse({"ok": False, "error": _problem(e)}, status_code=500)
     threading.Timer(0.5, lambda: os._exit(0)).start()
     return {"ok": True, "supervised": sup}
 
@@ -1356,8 +1402,13 @@ def update_check(force: int = 0):
                 cache = {}
         except Exception:
             cache = {}
-        age = now - float(cache.get("checked_at") or 0)
-        fresh = 0 <= age < (_UPDATE_EVERY_MANUAL if force else _UPDATE_EVERY_AUTO)
+        try:
+            age = now - float(cache.get("checked_at") or 0)
+        except (TypeError, ValueError):
+            age = -1.0
+        # A check that failed is no answer: it is repeated sooner.
+        failed = bool(cache.get("error"))
+        fresh = 0 <= age < ((60 if failed else _UPDATE_EVERY_MANUAL) if force else (3600 if failed else _UPDATE_EVERY_AUTO))
         if not fresh:
             latest, etag, err = cache.get("latest"), cache.get("etag") or "", None
             try:
@@ -1374,7 +1425,8 @@ def update_check(force: int = 0):
             except Exception:
                 pass
     latest = cache.get("latest") or {}
-    return {"ok": bool(latest) or not cache.get("error"),
+    # Asked for by hand and not reachable: say so, never "Up to date" from an old answer.
+    return {"ok": not cache.get("error") or (bool(latest) and not force),
             "version": latest.get("version"), "url": latest.get("url", ""),
             "size": latest.get("size"), "sha256": latest.get("sha256", ""),
             "checked_at": cache.get("checked_at"), "cached": fresh, "error": cache.get("error")}
@@ -1430,7 +1482,11 @@ def update_now():
             # life, and killing the engine leaves the updater's console alone.
             # /s and the outer quotes: without them cmd drops the quotes around a
             # path with & or ( ) in it (C:\Users\Tom & Ann).
-            with open(log, "ab") as lf:
+            try:
+                lf = open(log, "ab")
+            except OSError:                 # another program holds it: an update without a log beats none
+                lf = open(os.devnull, "wb")
+            with lf:
                 subprocess.Popen(f'cmd /s /c ""{upd}" /silent"', cwd=str(root),
                                  stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
                                  creationflags=(0x08000000 | 0x00000200))
@@ -1528,11 +1584,12 @@ $('#go').onclick=async()=>{
  const fd=new FormData();fd.append('reference',fRef);fd.append('source',fSrc);
  fd.append('mode','auto');
  try{const res=await fetch('/match',{method:'POST',body:fd});const j=await res.json();
-  if(!j.ok){r.innerHTML='<p class=note style="color:#ff6b6b">Error: '+j.error+'</p>';}
+  if(!j.ok){oops(j.error);}
   else{render(j);}
- }catch(e){r.innerHTML='<p class=note style="color:#ff6b6b">Error: '+e+'</p>';}
+ }catch(e){oops(e);}
  btn.disabled=false;btn.textContent='Match Colours';
 };
+function oops(t){const p=document.createElement('p');p.className='note';p.style.color='#ff6b6b';p.textContent='Error: '+t;$('#result').replaceChildren(p);}
 function render(j){const v=x=>x==null?'—':x.toFixed(2);
  const acc=j.de_after!=null?(j.de_after<2?'good':''):'';
  let stats=j.de_after!=null?`
@@ -1546,14 +1603,55 @@ function render(j){const v=x=>x==null?'—':x.toFixed(2);
    2) In Premiere select your source clip → <b>Lumetri Color ▸ Basic Correction ▸ Input LUT ▸ Browse…</b> → pick this .cube.<br>
    3) The colours snap to the reference. Fine-tune on top if you like.</p>
    <a class="dl" href="${j.download}" download>⬇︎ Download colourMatik.cube</a>
-   <details style="margin-top:16px"><summary style="color:var(--mut);cursor:pointer">Technical report</summary><pre>${j.report}</pre></details>`;
+   <details style="margin-top:16px"><summary style="color:var(--mut);cursor:pointer">Technical report</summary><pre></pre></details>`;
+ $('#result').querySelector('pre').textContent=j.report;
 }
 </script>
 </div></body></html>"""
 
 
+def _wait_for_port(host: str, port: int) -> None:
+    """Something else has the port (another program, another user's engine, the
+    engine this one replaces): wait here until it is free. Stopping instead had
+    launchd start it again every few seconds, for ever, with a page of log each time."""
+    import socket
+    told = False
+    while True:
+        with socket.socket() as probe:
+            if os.name != "nt":             # as uvicorn does: a port that was just closed is free
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind((host, port))
+                return
+            except OSError as e:
+                if not told:
+                    print(f"Port {port} is not free ({e}). Waiting for it.", flush=True)
+                    told = True
+        time.sleep(2)
+
+
+def _tidy() -> None:
+    """At start: uploads and results of the web page older than a day, and (on the
+    Mac, where launchd only ever appends to it) an engine log that grew too long."""
+    try:
+        for d in WORK.iterdir():
+            if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
+                shutil.rmtree(d, ignore_errors=True)
+    except OSError:
+        pass
+    log = Path.home() / "Library/Logs/colourmatik-engine.log"
+    try:
+        if sys.platform == "darwin" and log.stat().st_size > 5_000_000:
+            shutil.copyfile(log, log.with_name(log.name + ".old"))
+            os.truncate(log, 0)
+    except OSError:
+        pass
+
+
 def run(host: str = "127.0.0.1", port: int = 8765):
     import uvicorn
+    _tidy()
+    _wait_for_port(host, port)
     uvicorn.run(app, host=host, port=port)
 
 

@@ -249,8 +249,12 @@ def build_lut(transform_lin, size: int = 65, tf: str = "sRGB") -> np.ndarray:
     return enc_out.reshape(size, size, size, 3)
 
 
-def write_cube(path: str | Path, lut: np.ndarray, title: str = "colourMatik") -> None:
+def write_cube(path: str | Path, lut: np.ndarray, title: str = "colourMatik", whole: bool = False) -> None:
     """Write an Adobe .cube 3D LUT. RED varies fastest (Adobe/Resolve spec).
+
+    whole: numbers without a decimal point (0.25 as 250000e-6), for our own effect.
+    It reads them with sscanf, which expects a comma once any plug-in in the host
+    switches it to a language that writes 0,25 - and the clip stayed ungraded.
 
     Vectorised: the old per-node Python loop (274k f-strings for a 65^3 cube)
     cost 0.29 s per file and every match wrote four of them - a full second of
@@ -268,13 +272,20 @@ def write_cube(path: str | Path, lut: np.ndarray, title: str = "colourMatik") ->
                                 .transpose(2, 1, 0, 3).reshape(-1, 3))
     # one C-level format of the whole table (measured 2.3x faster than np.savetxt,
     # byte-identical output)
-    body = ("%.6f %.6f %.6f\n" * flat.shape[0]) % tuple(flat.ravel().tolist())
+    if whole:
+        body = ("%de-6 %de-6 %de-6\n" * flat.shape[0]) % tuple(np.rint(flat.ravel() * 1e6).astype(np.int64).tolist())
+    else:
+        body = ("%.6f %.6f %.6f\n" * flat.shape[0]) % tuple(flat.ravel().tolist())
     text = "\n".join(out) + "\n" + body
     # atomic write: temp file + replace, so a concurrent reader never sees a partial LUT
     path = Path(path)
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")      # Windows would use its own code page
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")      # Windows would use its own code page
+        os.replace(tmp, path)
+    except OSError:                                 # a full disk: do not leave the half behind
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _trilinear(lut: np.ndarray, pts: np.ndarray, chunk: int = 400_000) -> np.ndarray:

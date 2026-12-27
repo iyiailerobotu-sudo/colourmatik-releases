@@ -127,7 +127,10 @@ function cm_layerImagePath(L, asTarget) {
     try { if (!dir.exists) dir.create(); } catch (eD) {}
     // No Folder.temp fallback: the engine cannot read TemporaryItems (TCC), so a
     // frame written there is guaranteed to fail later with a confusing error.
-    if (!dir.exists) { _cmDiag += "cannot create colourMatik/aeframes "; return null; }
+    if (!dir.exists) {
+        _cmDiag += "After Effects does not let the panel write its picture. Switch on Allow Scripts to Write Files and Access Network in Settings > Scripting & Expressions, then try again. ";
+        return null;
+    }
     // Prune old frames so the folder doesn't grow unbounded — but ONLY old ones.
     // The reference and the target both live here between captures; deleting
     // everything on each capture destroyed the previously captured frame and made
