@@ -22,4 +22,4 @@ if getattr(_site, "ENABLE_USER_SITE", False):
     _mine = _os.path.realpath(_site.getusersitepackages())
     _sys.path[:] = [_p for _p in _sys.path if _os.path.realpath(_p or ".") != _mine]
 
-__version__ = "2.0.1"
+__version__ = "2.0.2"
