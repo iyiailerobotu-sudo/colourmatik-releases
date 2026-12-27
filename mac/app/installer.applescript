@@ -1,7 +1,7 @@
 -- colourMatik Installer.app — double-click to install colourMatik for Premiere Pro + After Effects.
 -- Signed with Developer ID Application and notarized, so it opens with no warning.
 -- Asks for the admin password once, then shows a LIVE progress bar (percent + stage)
--- while the install runs, by reading /tmp/colourMatik-progress ("PCT|CAP|message").
+-- while the install runs, by reading the file install-mac.sh writes ("PCT|CAP|message").
 --
 -- NOTE: the installer is launched with a plain "&" + stdin closed — NOT nohup.
 -- nohup breaks inside "with administrator privileges" ("can't detach from console")
@@ -9,7 +9,8 @@
 
 set myPath to path to me
 set scriptPOSIX to POSIX path of ((myPath as text) & "Contents:Resources:install-mac.sh")
-set progressFile to "/tmp/colourMatik-progress"
+set progressFile to "/var/run/colourMatik/progress"
+set logFile to "/var/log/colourMatik-install.log"
 
 set welcome to "Install colourMatik for Premiere Pro and After Effects?
 
@@ -28,7 +29,7 @@ set launchStamp to (do shell script "date +%s") as integer
 
 -- One admin prompt; the installer then runs detached (as root) so this app is free
 -- to show the progress window.
-do shell script "/bin/bash " & quoted form of scriptPOSIX & " </dev/null >>/tmp/colourMatik-install.log 2>&1 &" with administrator privileges
+do shell script "/bin/bash " & quoted form of scriptPOSIX & " </dev/null >>" & logFile & " 2>&1 &" with administrator privileges
 
 -- Live progress window ---------------------------------------------------------
 set progress total steps to 100
@@ -41,6 +42,7 @@ set stagePct to 1
 set stageCap to 4
 set stageMsg to "Starting…"
 set failMsg to ""
+set doneNote to "done"
 set doneOK to false
 set sawProgress to false
 set idleTicks to 0
@@ -72,6 +74,7 @@ try
 					set sawProgress to true
 					if newPct ≥ 100 then
 						set doneOK to true
+						set doneNote to newMsg
 						exit repeat
 					end if
 					if newMsg is not stageMsg or newPct > stagePct then
@@ -110,6 +113,14 @@ end try
 if doneOK then
 	set progress completed steps to 100
 	set progress additional description to "Done  (100%)"
+	if doneNote is not "done" then
+		display dialog "colourMatik is installed, with one thing left.
+
+" & doneNote & "
+
+Then restart Premiere Pro and After Effects." buttons {"OK"} default button 1 with title "colourMatik" with icon caution
+		return
+	end if
 	display dialog "colourMatik is installed. 🦎
 
 Restart Premiere Pro and After Effects, then open:
@@ -122,13 +133,13 @@ else if failMsg is not "" then
 
 Problem: " & failMsg & "
 
-Check your internet connection and run the installer again. Details: /tmp/colourMatik-install.log" buttons {"OK"} default button 1 with title "colourMatik" with icon stop
+Then run the installer again. Details: " & logFile buttons {"OK"} default button 1 with title "colourMatik" with icon stop
 else if not sawProgress then
 	display dialog "The installer couldn't start.
 
-Please run the installer again. If it happens twice, send me the file /tmp/colourMatik-install.log" buttons {"OK"} default button 1 with title "colourMatik" with icon stop
+Please run the installer again. If it happens twice, write to us at catheadai.com with the file " & logFile buttons {"OK"} default button 1 with title "colourMatik" with icon stop
 else
 	display dialog "The install is taking unusually long, but may still be running in the background.
 
-You'll get a notification if it finishes. Details: /tmp/colourMatik-install.log" buttons {"OK"} default button 1 with title "colourMatik" with icon caution
+You'll get a notification if it finishes. Details: " & logFile buttons {"OK"} default button 1 with title "colourMatik" with icon caution
 end if

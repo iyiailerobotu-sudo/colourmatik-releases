@@ -5,7 +5,8 @@
 # the local engine, the Premiere + After Effects panels, the native effect, and
 # login autostart. Runs headless; the app
 # shows a live progress bar by reading the PROGRESS file this script writes
-# ("PCT|CAP|message" per stage; "100|100|done" on success, "FAIL|0|reason" on error).
+# ("PCT|CAP|message" per stage; "100|100|done" on success - or, instead of "done",
+# what the person still has to know -, "FAIL|0|reason" on error).
 #
 # It is run as root (the app asks for the admin password once), then drops to the
 # logged-in user for all user-owned steps via `asuser`.
@@ -15,23 +16,25 @@ set -u
 # script starts for the user cannot even read ("getcwd: Operation not permitted").
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd / 2>/dev/null || true
-LOG="/tmp/colourMatik-install.log"
-PROGRESS="/tmp/colourMatik-progress"
-exec > >(tee -a "$LOG") 2>&1
+# Both in folders only root can change: this runs as root, and in /tmp another
+# program could have put a link under these names, to any file of the system.
+LOG="/var/log/colourMatik-install.log"
+PROGRESS="/var/run/colourMatik/progress"
+/bin/mkdir -p /var/run/colourMatik
+if [ -t 1 ]; then exec > >(tee -a "$LOG") 2>&1; else exec >> "$LOG" 2>&1; fi
 echo "== colourMatik install $(date) =="
 
-# 666: we write as root but setup.sh refines progress as the logged-in user —
-# the user must be able to write this file too, or their redirect fails.
-prog() { echo "$1|$2|$3" > "$PROGRESS"; chmod 666 "$PROGRESS" 2>/dev/null || true; }
+# The file belongs to the logged-in user: setup.sh refines the progress as them.
+prog() { echo "$1|$2|$3" > "$PROGRESS"; /usr/sbin/chown "${CONSOLE_USER:-root}" "$PROGRESS" 2>/dev/null || true; }
 
 # If this script dies ANYWHERE unexpectedly, surface it on the progress bar —
 # the app must never sit on a frozen bar with nothing actually running.
 on_exit() {
   code=$?
   [ "$code" -ne 0 ] && [ -n "${DEST:-}" ] && put_back
-  /bin/rm -rf "${NEW:-/nonexistent}" "${SRC:-/nonexistent}" 2>/dev/null
+  /bin/rm -rf "${NEW:-/nonexistent}" "${SRC:-/nonexistent}" "${PYTMP:-/nonexistent}" 2>/dev/null
   if [ "$code" -ne 0 ] && ! /usr/bin/grep -q '^FAIL' "$PROGRESS" 2>/dev/null; then
-    prog FAIL 0 "install stopped unexpectedly (code $code) — see /tmp/colourMatik-install.log"
+    prog FAIL 0 "install stopped unexpectedly (code $code) — see $LOG"
   fi
 }
 trap on_exit EXIT
@@ -42,13 +45,13 @@ prog 2 5 "Starting…"
 CONSOLE_USER="$(/usr/bin/stat -f%Su /dev/console)"
 { [ -z "$CONSOLE_USER" ] || [ "$CONSOLE_USER" = "root" ]; } && CONSOLE_USER="$(/usr/bin/ls -l /dev/console | awk '{print $3}')"
 USER_UID="$(/usr/bin/id -u "$CONSOLE_USER")"
-USER_HOME="$(/usr/bin/dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{print $2}')"
+USER_HOME="$(/usr/bin/id -P "$CONSOLE_USER" | awk -F: '{print $(NF-1)}')"      # (dscl breaks a path with a space over two lines)
 DEST="$USER_HOME/colourMatik"
 echo "user=$CONSOLE_USER uid=$USER_UID home=$USER_HOME"
 
 # run a command as the logged-in user, inside their GUI session
-asuser() { /bin/launchctl asuser "$USER_UID" /usr/bin/sudo -u "$CONSOLE_USER" "$@"; }
-notify() { asuser /usr/bin/osascript -e "display notification \"$1\" with title \"colourMatik\"" >/dev/null 2>&1 || true; }
+asuser() { /bin/launchctl asuser "$USER_UID" /usr/bin/sudo -H -u "$CONSOLE_USER" "$@"; }
+notify() { asuser /usr/bin/osascript -e 'on run a' -e 'display notification (item 1 of a) with title "colourMatik"' -e 'end run' "$1" >/dev/null 2>&1 || true; }
 fail()   { echo "FAIL: $1"; prog FAIL 0 "$1"; notify "Install failed — $1"; exit 1; }
 # The previous install waits in $PREV until the new engine is set up: an
 # install that stops half way (disk full, a broken download) puts it back.
@@ -59,20 +62,25 @@ put_back() {
   /bin/rm -rf "$DEST" && /bin/mv "$PREV" "$DEST"
 }
 
+[ -n "$USER_HOME" ] && [ -d "$USER_HOME" ] || fail "could not find the home folder of $CONSOLE_USER"
+
 # 0) unpack the program this installer carries (as the user). It sits next to
 #    this script inside the app: Contents/Resources/payload.zip -> colourMatik/
 prog 5 10 "Unpacking colourMatik…"
 echo "Unpacking colourMatik…"
 PAYLOAD="$HERE/payload.zip"
 [ -f "$PAYLOAD" ] || fail "this installer is incomplete (no payload.zip) — download it again"
-SRC="$(asuser /usr/bin/mktemp -d "/tmp/colourMatik-src.XXXXXX")"
+RTZIP="$HERE/runtime.zip"          # the engine's own Python (Apple Silicon)
+SRC="$(/usr/bin/mktemp -d "/tmp/colourMatik-src.XXXXXX")"
 # Copy it out as root first: a process started for the user via launchctl asuser
 # is refused by macOS privacy protection when the installer app sits in
 # Downloads / Desktop / Documents without App Translocation (moved there by the
 # user, or downloaded without quarantine), so unzipping straight from the app
 # would stop at "unzip failed". Root reads it the same way it reads this script.
-/bin/cp "$PAYLOAD" "$SRC/payload.zip" && /usr/sbin/chown "$CONSOLE_USER" "$SRC/payload.zip" \
-  || fail "could not read the program inside the installer — move colourMatik Installer to Applications and open it again"
+CANT_READ="could not copy the program out of the installer — free up some disk space, or move colourMatik Installer to Applications and open it again"
+/bin/cp "$PAYLOAD" "$SRC/payload.zip" || fail "$CANT_READ"
+if [ -f "$RTZIP" ]; then /bin/cp "$RTZIP" "$SRC/runtime.zip" || fail "$CANT_READ"; fi
+/usr/sbin/chown -R "$CONSOLE_USER" "$SRC"
 asuser /usr/bin/ditto -x -k "$SRC/payload.zip" "$SRC" || fail "unzip failed"
 /bin/rm -f "$SRC/payload.zip"
 INNER="$SRC/colourMatik"
@@ -89,7 +97,7 @@ if [ -f "$DEST/matches.log" ] && [ ! -f "$SUPPORT/matches.log" ]; then
 fi
 NEW="$USER_HOME/.colourMatik-new"                     # complete and checked before it replaces anything
 /bin/rm -rf "$NEW"
-/usr/bin/ditto "$INNER" "$NEW" && [ -f "$NEW/version.json" ] || fail "could not write to $USER_HOME — is the disk full?"
+asuser /usr/bin/ditto "$INNER" "$NEW" && /usr/bin/diff -rq "$INNER" "$NEW" || fail "could not write to $USER_HOME — is the disk full?"
 
 # 2) Python 3.11+ — the ONLY prerequisite. If missing, install the official
 #    python.org package: we are root, so `installer` runs silently and
@@ -105,17 +113,13 @@ have_py() {
   done
   return 1
 }
-# The engine's own Python travels in the installer (runtime.zip, Apple
-# Silicon): then nothing at all is downloaded - no Python, no pip packages.
-RTZIP="$HERE/runtime.zip"
+# With the engine's own Python in the installer nothing at all is downloaded: no
+# Python, no pip packages.
 USE_RT=""
 if [ -f "$RTZIP" ] && [ "$(/usr/bin/uname -m)" = "arm64" ]; then USE_RT=1; fi
 if [ -n "$USE_RT" ]; then
   prog 13 30 "Unpacking the engine…"
   echo "Unpacking the engine's own Python…"
-  /bin/cp "$RTZIP" "$SRC/runtime.zip" && /usr/sbin/chown "$CONSOLE_USER" "$SRC/runtime.zip" \
-    || fail "could not read the engine inside the installer — move colourMatik Installer to Applications and open it again"
-  /usr/sbin/chown "$CONSOLE_USER" "$NEW"
   asuser /usr/bin/ditto -x -k "$SRC/runtime.zip" "$NEW" || fail "could not unpack the engine — is the disk full?"
   /bin/rm -f "$SRC/runtime.zip"
   /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
@@ -130,10 +134,12 @@ fi
 if [ -z "$USE_RT" ] && ! have_py; then
   prog 13 30 "Installing Python (official package)…"
   echo "Installing Python 3.11 from python.org…"
-  PYPKG="/tmp/colourMatik-python311.pkg"
-  /usr/bin/curl -fsSL "https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg" -o "$PYPKG" || fail "Python download failed"
+  PYTMP="$(/usr/bin/mktemp -d /var/root/colourMatik-python.XXXXXX)"        # only root can put a file here
+  PYPKG="$PYTMP/python.pkg"
+  /usr/bin/curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 --retry 2 \
+    "https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg" -o "$PYPKG" || fail "the Python download failed — check your internet connection"
+  /usr/sbin/pkgutil --check-signature "$PYPKG" | /usr/bin/grep -q "Python Software Foundation (BMM5U3QVKW)" || fail "the Python download is damaged — try again"
   /usr/sbin/installer -pkg "$PYPKG" -target / || fail "Python install failed"
-  /bin/rm -f "$PYPKG"
 fi
 [ -n "$USE_RT" ] || have_py || fail "Python 3.11 not available after install"
 /usr/sbin/chown -R "$CONSOLE_USER" "$NEW"
@@ -147,11 +153,16 @@ if [ -e "$DEST" ]; then /bin/mv "$DEST" "$PREV" || fail "could not replace the p
 PYPATHS="/Library/Frameworks/Python.framework/Versions/3.11/bin:/usr/local/bin:/opt/homebrew/bin"
 prog 32 42 "Setting up the engine…"
 echo "Running engine setup (venv, deps, AI models)…"
-asuser /bin/bash -c "cd '$DEST' && COLOURMATIK_PROGRESS='$PROGRESS' PATH=\"$PYPATHS:\$PATH\" ./setup.sh" || fail "engine setup failed"
+asuser /bin/bash -c 'cd "$1" && COLOURMATIK_PROGRESS="$2" PATH="$3:$PATH" ./setup.sh' sh "$DEST" "$PROGRESS" "$PYPATHS" || fail "engine setup failed"
+# LUTs, stills and clips somebody kept in the program's folder are theirs
+if [ -d "$PREV" ]; then
+  /usr/bin/find "$PREV" -mindepth 1 -maxdepth 1 -type f \( -iname '*.cube' -o -iname '*.png' -o -iname '*.jp*g' -o -iname '*.tif*' -o -iname '*.mov' \
+    -o -iname '*.mp4' -o -iname '*.mxf' -o -iname '*.mkv' -o -iname '*.prproj' -o -iname '*.aep' \) -exec /bin/mv -n {} "$DEST/" \;
+fi
 /bin/rm -rf "$PREV"
 prog 86 90 "Installing the Premiere panel…"
 echo "Installing the Premiere panel…"
-asuser /bin/bash -c "cd '$DEST' && PATH=\"$PYPATHS:\$PATH\" ./install-panel.sh" || { PANEL_FAILED=1; echo "WARN: panel install returned non-zero"; }
+asuser /bin/bash -c 'cd "$1" && PATH="$2:$PATH" ./install-panel.sh' sh "$DEST" "$PYPATHS" || { PANEL_FAILED=1; echo "WARN: panel install returned non-zero"; }
 
 # 4) native effect -> Premiere (shared MediaCore) AND After Effects (its own
 #    Plug-Ins folder — AE does NOT load effects from MediaCore). We are root here.
@@ -197,13 +208,17 @@ if [ -d "$FX" ]; then
     # allow the (unsigned) extension to load — write as the USER, then flush prefs
     asuser /bin/bash -c 'for v in 9 10 11 12; do defaults write com.adobe.CSXS.$v PlayerDebugMode 1; done' 2>/dev/null || true
     /usr/bin/killall cfprefsd 2>/dev/null || true
+    asuser /bin/bash "$DEST/mac/allow-ae-scripts.sh" || true
     echo "AE panel (CEP) installed -> Window / Extensions / colourMatik"
   fi
 fi
 
 # 5) start the engine at login (LaunchAgent) + now
 prog 94 99 "Starting the engine…"
+NOTE="done"
 if [ -d "$DEST/.venv" ]; then
+  xml() { printf '%s' "$1" | /usr/bin/sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+  XDEST="$(xml "$DEST")"; XHOME="$(xml "$USER_HOME")"
   PLIST="$USER_HOME/Library/LaunchAgents/com.colourmatik.engine.plist"
   asuser /bin/mkdir -p "$USER_HOME/Library/LaunchAgents" "$USER_HOME/Library/Logs"
   /bin/cat > "$PLIST" <<PL
@@ -212,15 +227,15 @@ if [ -d "$DEST/.venv" ]; then
 <plist version="1.0"><dict>
   <key>Label</key><string>com.colourmatik.engine</string>
   <key>ProgramArguments</key><array>
-    <string>$DEST/.venv/bin/python</string><string>-u</string><string>-m</string><string>colourmatik.webapp</string>
+    <string>$XDEST/.venv/bin/python</string><string>-u</string><string>-m</string><string>colourmatik.webapp</string>
   </array>
-  <key>WorkingDirectory</key><string>$DEST</string>
+  <key>WorkingDirectory</key><string>$XDEST</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>$PYPATHS:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string><key>ThrottleInterval</key><integer>5</integer>
-  <key>StandardOutPath</key><string>$USER_HOME/Library/Logs/colourmatik-engine.log</string>
-  <key>StandardErrorPath</key><string>$USER_HOME/Library/Logs/colourmatik-engine.log</string>
+  <key>StandardOutPath</key><string>$XHOME/Library/Logs/colourmatik-engine.log</string>
+  <key>StandardErrorPath</key><string>$XHOME/Library/Logs/colourmatik-engine.log</string>
 </dict></plist>
 PL
   /usr/sbin/chown "$CONSOLE_USER" "$PLIST"
@@ -254,11 +269,28 @@ PL
   # "configured" is not "running": even a healthy engine needs ~30s of imports
   # before it serves. Verify by ASKING it, and never claim success blind - a
   # reinstall that killed the service and could not restart it is exactly the
-  # "everything is broken and slow" report from the field.
+  # "everything is broken and slow" report from the field. It must be THIS engine:
+  # another program, or another user's engine, can hold the port.
+  WANT="$(/usr/bin/sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$DEST/version.json" | /usr/bin/head -1)"
+  ours() {
+    case "$1" in *'"name":"colourMatik"'*"\"version\":\"$WANT\""*) ;; *) return 1 ;; esac
+    case "$1" in *"\"home\":\"$USER_HOME\""*) ;; *) return 1 ;; esac
+  }
   ENGINE_OK=""
   for i in $(seq 1 45); do
-    if /usr/bin/curl -s --max-time 2 "http://127.0.0.1:8765/version" >/dev/null 2>&1; then
+    if ours "$(/usr/bin/curl -s --max-time 2 "http://127.0.0.1:8765/version" 2>/dev/null)"; then
       ENGINE_OK=1; break
+    fi
+    # held by somebody else: waiting longer changes nothing
+    if [ "$i" -ge 8 ]; then
+      HOLDER="$(/usr/sbin/lsof -nP -iTCP:8765 -sTCP:LISTEN -FucL 2>/dev/null)"
+      HUSER="$(printf '%s\n' "$HOLDER" | /usr/bin/sed -n 's/^L//p' | /usr/bin/head -1)"
+      HCMD="$(printf '%s\n' "$HOLDER" | /usr/bin/sed -n 's/^c//p' | /usr/bin/head -1)"
+      if [ -n "$HUSER" ] && [ "$HUSER" != "$CONSOLE_USER" ]; then
+        NOTE="colourMatik's engine cannot run yet: $HUSER is also logged in on this Mac and their $HCMD uses its connection. Log $HUSER out, then click Start engine in the panel."; break
+      elif [ -n "$HCMD" ] && ! printf '%s' "$HCMD" | /usr/bin/grep -qi python; then
+        NOTE="colourMatik's engine cannot run yet: the program $HCMD uses its connection (port 8765). Quit it, then click Start engine in the panel."; break
+      fi
     fi
     [ "$i" = "15" ] && asuser /bin/launchctl kickstart "gui/$USER_UID/$LABEL" 2>/dev/null || true
     # Last resort, only when launchd does not hold the job: start the engine
@@ -279,7 +311,8 @@ subprocess.Popen([sys.executable, "-u", "-m", "colourmatik.webapp"], stdin=subpr
   if [ -n "$ENGINE_OK" ]; then
     echo "Engine is up and answering."
   else
-    echo "WARNING: the engine did not answer on 127.0.0.1:8765 — open the panel; it can take a minute after login."
+    [ "$NOTE" != "done" ] || NOTE="The engine has not answered yet. Give it a minute; if the panel still can't reach it, restart this Mac."
+    echo "WARNING: $NOTE"
   fi
 fi
 
@@ -287,6 +320,6 @@ fi
 [ -z "$PANEL_FAILED" ] || fail "everything is installed except the Premiere panel — see $LOG"
 
 echo "== colourMatik install done $(date) =="
-prog 100 100 "done"
-notify "colourMatik is ready! Restart Premiere Pro."
+prog 100 100 "$NOTE"
+if [ "$NOTE" = "done" ]; then notify "colourMatik is ready! Restart Premiere Pro."; else notify "$NOTE"; fi
 exit 0

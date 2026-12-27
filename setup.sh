@@ -93,7 +93,9 @@ if [ -f .venv/RUNTIME_ID ] && [ ! -x "$RT/bin/python3" ]; then rm -rf .venv; fi
 
 prog 37 42 "Installing the engine…"
 echo "==> Installing base engine deps"
-./.venv/bin/python -m pip install --quiet -r requirements.txt
+# --prefer-binary: the newest OpenCV has no ready package for macOS 12-14, and
+# building it from source needs Apple's developer tools and most of an hour.
+./.venv/bin/python -m pip install --quiet --prefer-binary -r requirements.txt
 
 warm_up
 echo "==> Done. Start the engine with:  ./colourmatik-app"

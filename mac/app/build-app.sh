@@ -20,8 +20,18 @@ PROFILE="colourmatik"
 BUILD="$APPDIR/build"; rm -rf "$BUILD"; mkdir -p "$BUILD"
 APP="$BUILD/$APPNAME.app"
 
+# osacompile marks the Apple Silicon half of an app as made for THIS Mac's macOS,
+# and an older one then refuses to open it. The applet is the same for all.
+for_older() {
+  local b="$1/Contents/MacOS/applet"
+  vtool -arch arm64 -set-build-version macos 11.0 "$(xcrun --show-sdk-version)" -replace -output "$b.new" "$b" 2>/dev/null
+  mv "$b.new" "$b" && chmod +x "$b"
+  vtool -arch arm64 -show-build "$b" | grep -q "minos 11.0" || { echo "  x $1 would not open on an older macOS"; exit 1; }
+}
+
 echo "==> osacompile -> $APPNAME.app"
 osacompile -o "$APP" "$APPDIR/installer.applescript"
+for_older "$APP"
 
 echo "==> Bundling install-mac.sh"
 cp "$APPDIR/install-mac.sh" "$APP/Contents/Resources/install-mac.sh"
@@ -60,6 +70,7 @@ fi
 # run commands): it kickstarts the engine's launchd job, or registers it again.
 STARTER="$STAGE/colourMatik/mac/colourMatik Engine.app"
 osacompile -o "$STARTER" "$APPDIR/engine-starter.applescript"
+for_older "$STARTER"
 SP="$STARTER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.catheadai.colourmatik.engine-starter" "$SP" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.catheadai.colourmatik.engine-starter" "$SP"
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$SP" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$SP"

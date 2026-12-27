@@ -733,7 +733,7 @@ def test_bundled_runtime():
           inst.index('cp -p "$DEST/matches.log" "$SUPPORT/matches.log"') < inst.index('/bin/mv "$DEST" "$PREV"'))
     check("the Mac installer finishes the new copy before it moves the old one, and can put it back",
           inst.index('"$NEW/runtime/bin/python3" -c') < inst.index('/bin/mv "$DEST" "$PREV"')
-          < inst.index('./setup.sh" || fail') < inst.rindex('/bin/rm -rf "$PREV"') and "&& put_back" in inst)
+          < inst.index('./setup.sh\' sh "$DEST"') < inst.rindex('/bin/rm -rf "$PREV"') and "&& put_back" in inst)
     sw = rd("windows/switch-runtime.ps1")
     check("switch-runtime.ps1 moves the old runtime aside, never deletes it in place",
           sw.index('Rename-Item "runtime" "runtime.old"') < sw.index('Rename-Item $new "runtime"')

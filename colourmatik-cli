@@ -4,5 +4,6 @@
 #   REFERENCE = renkleri örnek alınacak klip (1. video)
 set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$DIR"
+# (no cd: file names on the command line are relative to where you are)
+export PYTHONPATH="$DIR"
 exec "$DIR/.venv/bin/python" -m colourmatik.cli "$@"

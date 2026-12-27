@@ -38,7 +38,9 @@ done
 [ -n "$PY" ] || fail "Python is missing - run the colourMatik installer again"
 NOW="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$DIR/version.json" 2>/dev/null || echo unknown)"
 UA="colourMatik-updater/$NOW (macOS)"
-curl -fsSL -A "$UA" "$LATEST" -o "$TMP/latest.json" \
+# a connection that hangs must end: the panel's bar stood still for ever
+CURL=(curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 --retry 2 -A "$UA")
+"${CURL[@]}" "$LATEST" -o "$TMP/latest.json" \
   || fail "could not reach the download server - check your internet connection"
 ASSET="$("$PY" -c 'import json,sys
 m = json.load(open(sys.argv[1])).get("mac") or {}
@@ -49,18 +51,24 @@ read -r ASSET_URL ASSET_SIZE ASSET_SHA ASSET_VER <<< "$ASSET"
 echo "==> Downloading colourMatik $ASSET_VER ($ASSET_SIZE bytes)..."
 # "?v=": the server's cache can hold the previous file under the fixed name for
 # a while; an address per version is always fetched fresh.
-curl -fsSL -A "$UA" "$ASSET_URL?v=$ASSET_VER" -o "$TMP/colourMatik-mac.zip" \
+"${CURL[@]}" "$ASSET_URL?v=$ASSET_VER" -o "$TMP/colourMatik-mac.zip" \
   || fail "download failed - check your internet connection"
 [ "$(wc -c < "$TMP/colourMatik-mac.zip" | tr -d ' ')" = "$ASSET_SIZE" ] || fail "the download is incomplete - try again"
 [ "$(shasum -a 256 "$TMP/colourMatik-mac.zip" | awk '{print $1}')" = "$ASSET_SHA" ] || fail "the download does not match the server's checksum - try again"
 ditto -x -k "$TMP/colourMatik-mac.zip" "$TMP/app" || fail "could not unpack the download"
+# Only what we signed ourselves runs, whatever the server hands out.
+APP="$(find "$TMP/app" -maxdepth 1 -name '*.app' | head -1)"
+codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "PCH6L56487"' "$APP" \
+  || fail "the download is not signed by colourMatik - try again"
 PAYLOAD="$(find "$TMP/app" -path '*.app/Contents/Resources/payload.zip' | head -1)"
 [ -n "$PAYLOAD" ] || fail "that installer carries no program (an old build) - download colourMatik again from catheadai.com"
 ditto -x -k "$PAYLOAD" "$TMP/src" || fail "could not unpack the program"
 [ -f "$TMP/src/colourMatik/version.json" ] || fail "unexpected program layout"
 # Over the installed copy, in place: .venv and slot files are not part
 # of the program and are left alone; setup.sh below refreshes deps.
-ditto "$TMP/src/colourMatik" "$DIR" || fail "could not write the new version into $DIR"
+FULL="could not write the new version into $DIR - is the disk full?"
+ditto "$TMP/src/colourMatik" "$DIR" || fail "$FULL"
+(cd "$TMP/src/colourMatik" && find . -type f -print0) | while IFS= read -r -d '' f; do cmp -s "$TMP/src/colourMatik/$f" "$DIR/$f" || exit 1; done || fail "$FULL"
 # The engine's own Python travels next to the program (Apple Silicon). It is
 # replaced only when it changed: unpacked beside the old one, then swapped in.
 # The running engine keeps the files it has open; the restart below uses the
@@ -73,11 +81,16 @@ if [ -n "$RTZIP" ] && [ "$(uname -m)" = "arm64" ]; then
     prog 15 "Updating the engine's Python"
     echo "==> Engine runtime: ${OLD_RT:-none} -> $NEW_RT"
     rm -rf "$DIR/runtime.new" "$DIR/runtime.old"
-    ditto -x -k "$RTZIP" "$DIR/runtime.new" || fail "could not unpack the engine's Python"
-    [ -x "$DIR/runtime.new/runtime/bin/python3" ] || fail "the engine's Python is incomplete"
-    if [ -d "$DIR/runtime" ]; then mv "$DIR/runtime" "$DIR/runtime.old"; fi
-    mv "$DIR/runtime.new/runtime" "$DIR/runtime" \
-      || { [ -d "$DIR/runtime.old" ] && mv "$DIR/runtime.old" "$DIR/runtime"; fail "could not put the engine's Python in place"; }
+    ditto -x -k "$RTZIP" "$DIR/runtime.new" || fail "could not unpack the engine's Python - is the disk full?"
+    # It replaces the old one only if it starts on this Mac (its packages are made
+    # for recent systems; without it setup.sh takes the ones made for this one).
+    if "$DIR/runtime.new/runtime/bin/python3" -c 'import fastapi, uvicorn, numpy, scipy, cv2, colour, imageio_ffmpeg, PIL' 2>/dev/null; then
+      if [ -d "$DIR/runtime" ]; then mv "$DIR/runtime" "$DIR/runtime.old"; fi
+      mv "$DIR/runtime.new/runtime" "$DIR/runtime" \
+        || { [ -d "$DIR/runtime.old" ] && mv "$DIR/runtime.old" "$DIR/runtime"; fail "could not put the engine's Python in place"; }
+    else
+      echo "==> The new engine runtime does not start on macOS $(sw_vers -productVersion): keeping what is here."
+    fi
     rm -rf "$DIR/runtime.new" "$DIR/runtime.old"
   fi
 fi

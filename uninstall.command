@@ -11,6 +11,7 @@ rm -f "$HOME/Library/LaunchAgents/com.colourmatik.engine.plist"
 
 say "Removing the Premiere panel..."
 rm -rf "$HOME/Library/Application Support/Adobe/UXP/Plugins/External/"com.colourmatik.panel_*
+rm -f "$HOME/Library/Application Support/Adobe/UXP/PluginsInfo/v1/premierepro.json.colourmatik-backup"
 REG="$HOME/Library/Application Support/Adobe/UXP/PluginsInfo/v1/premierepro.json"
 if [ -f "$REG" ]; then
   DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +26,9 @@ fi
 
 say "Removing the native effect (Premiere)..."
 DEST="/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/colourMatik.plugin"
-if [ -w "$(dirname "$DEST")" ]; then rm -rf "$DEST"; else sudo rm -rf "$DEST"; fi
+if [ -e "$DEST" ]; then
+  if [ -w "$(dirname "$DEST")" ]; then rm -rf "$DEST"; else sudo rm -rf "$DEST"; fi
+fi
 
 say "Removing the After Effects effect + panel..."
 for AEAPP in /Applications/Adobe\ After\ Effects\ *; do
@@ -42,6 +45,8 @@ rm -rf "$HOME/Library/Application Support/Adobe/CEP/extensions/com.catheadai.col
 # The looks stay: a saved project points at its slot file, and a clip whose file
 # is gone shows no grade at all - also after installing colourMatik again.
 say "Removing logs and temporary files (your looks stay)..."
+rm -f "$HOME/Library/Logs/colourmatik-engine.log" "$HOME/Library/Logs/colourmatik-engine.log.old"
+for d in Creative Technical Input; do rm -f "$HOME/Library/Application Support/Adobe/Common/LUTs/$d/colourMatik.cube"; done
 SUPPORT="$HOME/Library/Application Support/colourMatik"
 if [ -d "$SUPPORT" ]; then
   find "$SUPPORT" -mindepth 1 -maxdepth 1 ! -name 'slot_*.cube' ! -name 'slots.jsonl' ! -name '.next_slot' ! -name 'library' -exec rm -rf {} +

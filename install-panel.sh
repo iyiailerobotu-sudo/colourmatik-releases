@@ -28,7 +28,7 @@ mkdir -p "$EXT"
 # "python3" is a placeholder that opens a download dialog and fails.
 PY="$DIR/.venv/bin/python"; [ -x "$PY" ] || PY="$DIR/runtime/bin/python3"; [ -x "$PY" ] || PY=python3
 "$PY" - "$SRC" "$EXT" "$REG" <<'PY'
-import json, shutil, sys
+import json, os, shutil, sys
 from pathlib import Path
 
 src, ext, reg = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -49,9 +49,14 @@ for old in ext.glob(f"{plugin_id}_*"):
     if old.name != folder and old.is_dir():
         shutil.rmtree(old, ignore_errors=True)
 
-d = json.load(open(reg))
-d.setdefault("plugins", [])
-d["plugins"] = [p for p in d["plugins"] if p.get("pluginId") != plugin_id]
+try:                            # Adobe's list, empty or cut off after a crash: start it over
+    d = json.load(open(reg, encoding="utf-8"))
+    if not isinstance(d, dict) or not isinstance(d.get("plugins", []), list):
+        raise ValueError("not a list of plugins")
+except ValueError as e:
+    print(f"(the UXP registry was damaged: {e}; a copy is beside it)")
+    d = {}
+d["plugins"] = [p for p in d.get("plugins", []) if isinstance(p, dict) and p.get("pluginId") != plugin_id]
 d["plugins"].append({
     "hostMinVersion": mf.get("host", {}).get("minVersion", "26.0"),
     "name": mf.get("name", "colourMatik"),
@@ -59,7 +64,9 @@ d["plugins"].append({
     "pluginId": plugin_id, "status": "enabled",
     "type": "uxp", "versionString": version,
 })
-json.dump(d, open(reg, "w"))
+with open(reg + ".colourmatik-new", "w", encoding="utf-8") as f:
+    json.dump(d, f)
+os.replace(reg + ".colourmatik-new", reg)
 print(f"registered {plugin_id} {version} -> {folder}")
 PY
 
