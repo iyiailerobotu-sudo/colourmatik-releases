@@ -13,7 +13,7 @@ function Check($name, $ok, $detail = "") {
 }
 function Answers { try { (Invoke-RestMethod "http://127.0.0.1:8765/version" -TimeoutSec 2).version } catch { $null } }
 function WaitAnswer($sec) { for ($i = 0; $i -lt $sec; $i++) { $v = Answers; if ($v) { return $v }; Start-Sleep 1 }; return $null }
-function Keepers { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "wscript.exe" -and $_.CommandLine -match "engine-hidden" }) }
+function Keepers { $k = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -match "keeper\.py" }); $ids = @($k | ForEach-Object { $_.ProcessId }); @($k | Where-Object { $ids -notcontains $_.ParentProcessId }) }     # (.venv's starter and the Python it runs are one)
 function StopEngine {
     $d = Join-Path $env:APPDATA "colourMatik"; New-Item -ItemType Directory -Force -Path $d | Out-Null
     New-Item -ItemType File -Force -Path (Join-Path $d "keeper.stop") | Out-Null
@@ -43,6 +43,8 @@ Check "pyvenv.cfg points at the runtime" ($cfg -match [regex]::Escape((Join-Path
 $v = WaitAnswer 150
 Check "the engine starts after a silent install" ($v -eq $want) "(version $v, expected $want)"
 Check "one keeper runs it" (@(Keepers).Count -eq 1) "($(@(Keepers).Count) keepers)"
+$login = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath("Startup")) "colourMatik Engine.lnk"))
+Check "and starts at every login, without VBScript" ($login.TargetPath -eq (Join-Path $inst ".venv\Scripts\pythonw.exe") -and $login.Arguments -match "keeper\.py" -and (Test-Path ($login.IconLocation -replace ",\d+$"))) "($($login.TargetPath) $($login.Arguments); $($login.IconLocation))"
 
 # the vision model runs on this Windows with the bundled Python: two framings of
 # one drawn room, one of them warmer (tests/run_tests.py _room)
@@ -90,7 +92,7 @@ Check "after the engine stops, the new runtime is in place and .venv moved onto 
 $menu = Join-Path ([Environment]::GetFolderPath("Programs")) "colourMatik Engine.lnk"
 Check "Setup made the Start menu entry the panel points at" (Test-Path $menu)
 Remove-Item $menu -Force -ErrorAction SilentlyContinue
-function StartKeeper { Start-Process wscript -ArgumentList ('"' + (Join-Path $inst "windows\engine-hidden.vbs") + '"') -WindowStyle Hidden }
+function StartKeeper { Start-Process (Join-Path $inst ".venv\Scripts\pythonw.exe") -ArgumentList ('-I "' + (Join-Path $inst "windows\keeper.py") + '"') -WorkingDirectory $inst }
 StartKeeper
 $v = WaitAnswer 150
 Check "the engine starts again on the switched runtime" ($v -eq $want) "(version $v)"

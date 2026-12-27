@@ -430,27 +430,122 @@ def test_mac_engine_autostart():
 
 def test_windows_engine_keeper():
     """Before 1.8.5 the Windows launcher started the engine once and left: an
-    engine that died stayed dead until the next login. engine-hidden.vbs now
-    keeps it running (tests/windows_keeper_test.ps1 runs it for real on Windows,
-    via the manual windows-keeper-test workflow); these guard the parts every
-    caller depends on."""
+    engine that died stayed dead until the next login. windows/keeper.py keeps it
+    running. Here the real keeper runs with a stand-in engine, in a hurry (its
+    second is 1/20 s; not on Windows: its lock is stood in for). The rest of it
+    is tests/windows_keeper_test.ps1, on a real Windows."""
     print("\n=== 14. Windows engine keeper: an engine that stops comes back ===")
+    import os, shutil, signal, socket, subprocess, sys, tempfile, time
     root = Path(__file__).resolve().parent.parent
     win = root / "windows"
-    vbs = (win / "engine-hidden.vbs").read_text()
-    loop = vbs[vbs.index("\nDo\n"):vbs.index("\nLoop\n")] if "\nDo\n" in vbs and "\nLoop\n" in vbs else ""
-    check("the keeper waits on the engine inside a loop", "sh.Run cmd, 0, True" in loop)
-    check("the keeper leaves on keeper.stop, before and after each engine run",
-          loop.count("If fso.FileExists(stopPath) Then Exit Do") == 2)
-    check("one keeper per user (a lock it holds open, waited for up to 30 s)",
-          "Set lock = fso.OpenTextFile(lockPath, 2, True)" in vbs and "For i = 1 To 30" in vbs
-          and vbs.index("If lock Is Nothing Then WScript.Quit 0") < vbs.index("fso.DeleteFile stopPath"))
-    check("an engine that stops at once is retried less and less often", "If pause > 300 Then pause = 300" in vbs)
-    check("an engine already serving is watched, not fought", "If EngineAnswers() Then" in loop)
+    tmp = Path(tempfile.mkdtemp(prefix="cmk keeper & test-"))
+    (tmp / "app/colourmatik").mkdir(parents=True); (tmp / "app/colourmatik/__init__.py").write_text("")
+    with socket.socket() as k:
+        k.bind(("127.0.0.1", 0)); port = k.getsockname()[1]
+    (tmp / "app/colourmatik/webapp.py").write_text(f"""
+import http.server, os, sys, time, pathlib
+here = pathlib.Path(r"{tmp}")
+with open(here / "starts.txt", "a") as f: f.write(f"{{os.getpid()}} {{time.time()}}\\n")
+(here / "env.txt").write_text("\\n".join(f"{{k}}={{v}}" for k, v in os.environ.items()))
+print("engine says \u015f")
+if (here / "broken").exists(): sys.exit(3)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self): os._exit(0)
+    def do_GET(self):
+        while (here / "hung").exists(): time.sleep(.1)
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{{"name": "colourMatik", "version": "9"}}')
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", {port}), H).serve_forever()
+""")
+    (tmp / "drive.py").write_text(f"""
+import importlib.util, os, sys
+s = importlib.util.spec_from_file_location("keeper", r"{win / 'keeper.py'}"); k = importlib.util.module_from_spec(s); s.loader.exec_module(k)
+k.ROOT, k.PY, k.PORT, k.TICK, k.fix_links = r"{tmp / 'app'}", sys.executable, {port}, .05, lambda: None
+if os.name != "nt":
+    import fcntl
+    def take_lock():
+        fd = os.open(k.LOCK, os.O_RDWR | os.O_CREAT)
+        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); return fd
+        except OSError: os.close(fd)
+    k.take_lock = take_lock
+k.keep()
+""")
+    env = {**os.environ, "APPDATA": str(tmp / "r"), "LOCALAPPDATA": str(tmp / "l"), "PYTHONSTARTUP": "x", "CMKLOG": "x", "COLOURMATIK_MOVED": "1"}
+    stopf, logf = tmp / "r/colourMatik/keeper.stop", tmp / "l/colourMatik/engine.log"
+    keepers = []
+    def keeper():
+        keepers.append(subprocess.Popen([sys.executable, str(tmp / "drive.py")], env=env)); return keepers[-1]
+    starts = lambda: [int(l.split()[0]) for l in (tmp / "starts.txt").read_text().splitlines()] if (tmp / "starts.txt").exists() else []
+    def until(f, sec=15):
+        t0 = time.time()
+        while time.time() - t0 < sec:
+            if f(): return True
+            time.sleep(.02)
+        return False
+    def answers():
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=.3)
+        try: c.request("GET", "/version"); return c.getresponse().status == 200
+        except Exception: return False
+        finally: c.close()
+    kill = lambda pid: os.kill(pid, signal.SIGTERM)
+    gone = lambda k: until(lambda: k.poll() is not None)
+    try:
+        a = keeper()
+        up = until(answers)
+        e = (tmp / "env.txt").read_text() if up else ""
+        check("the keeper starts the engine, marked as kept, without other programs' Python settings or the updater's variables",
+              up and "COLOURMATIK_KEEPER=1" in e and "PYTHONNOUSERSITE=1" in e and not any(x in e for x in ("PYTHONSTARTUP", "CMKLOG", "COLOURMATIK_MOVED")))
+        b = keeper()
+        check("a second keeper leaves, the engine is not touched", gone(b) and b.returncode == 0 and a.poll() is None and len(starts()) == 1)
+        kill(starts()[-1])
+        check("a killed engine comes back", until(lambda: len(starts()) == 2) and until(answers) and a.poll() is None)
+        import urllib.request
+        try: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/restart", method="POST"), timeout=2)
+        except OSError: pass
+        t0 = time.time()
+        check("\"Restart engine\" (it leaves by itself) brings a new one at once", until(lambda: len(starts()) == 3) and time.time() - t0 < .25 + .3 and until(answers), f"({time.time() - t0:.2f} s)")
+        b = keeper(); time.sleep(.5)
+        stopf.write_text(""); kill(starts()[-1])
+        check("keeper.stop: the keeper leaves, and so does one that was waiting to take over",
+              gone(a) and gone(b) and len(starts()) == 3 and not answers())
+        a = keeper()
+        check("the next keeper clears keeper.stop and starts the engine", until(answers) and not stopf.exists() and len(starts()) == 4)
+        stopf.write_text(""); b = keeper(); time.sleep(.5); kill(starts()[-1])
+        check("the updater's hand-over: the old keeper leaves, the new one takes over",
+              gone(a) and until(lambda: len(starts()) == 5) and until(answers) and b.poll() is None and not stopf.exists())
+        (tmp / "hung").write_text("")
+        lock = tmp / "r/colourMatik/keeper.lock"
+        pid = starts()[-1]
+        c = keeper(); left = until(lambda: c.poll() is not None, 30)
+        check("a slow engine that started just now is left alone", left and starts()[-1] == pid and lock.read_text().startswith(f"{pid} "))
+        lock.write_text(f"{pid} {time.time() - 999:.0f}")
+        c = keeper(); until(lambda: c.poll() is not None, 30); (tmp / "hung").unlink()
+        check("\"Start engine\" ends an engine that has long stopped answering, and a new one comes", until(lambda: starts()[-1] != pid) and until(answers))
+        (tmp / "broken").write_text(""); n = len(starts()); kill(starts()[-1]); until(lambda: len(starts()) >= n + 3)
+        t = [float(l.split()[1]) for l in (tmp / "starts.txt").read_text().splitlines()][n:]
+        gaps = [y - x for x, y in zip(t, t[1:])]
+        check("an engine that stops at once is retried less and less often", len(gaps) >= 2 and all(y > 1.6 * x for x, y in zip(gaps, gaps[1:])), f"({[round(g, 2) for g in gaps]})")
+        stopf.write_text("")
+        check("a keeper that is resting leaves at once", gone(b))
+        (tmp / "broken").unlink()
+        check("what the engine says is in engine.log, any letter", "engine says \u015f" in logf.read_text(encoding="utf-8"))
+        with open(logf, "ab") as f: f.write(b"x" * 5_100_000)
+        a = keeper(); until(answers)
+        check("engine.log starts over at 5 MB", logf.stat().st_size < 1000 and logf.with_name("engine.log.old").exists())
+        stopf.write_text(""); kill(starts()[-1]); gone(a)
+    finally:
+        for k in keepers:
+            if k.poll() is None: k.kill()
+        for pid in starts():
+            try: kill(pid)
+            except OSError: pass
+        shutil.rmtree(tmp, ignore_errors=True)
+
     stop = 'type nul > "%APPDATA%\\colourMatik\\keeper.stop"'
     up = (win / "update-windows.cmd").read_text()
     check("the updater writes keeper.stop before it stops the engine and starts the new keeper",
-          up.index(stop) < up.index("'colourmatik.webapp'") < up.index('start "" wscript "%CMK_HOME%engine-hidden.vbs"'))
+          up.index(stop) < up.index("'colourmatik.webapp'") < up.index('-I "%CMK_HOME%keeper.py"'))
     un = (win / "uninstall-windows.cmd").read_text()
     check("the uninstaller writes keeper.stop before it stops the engine",
           un.index("keeper.stop") < un.index("'colourmatik.webapp'"))
@@ -458,6 +553,11 @@ def test_windows_engine_keeper():
         t = (win / name).read_text()
         check(f"{name} writes keeper.stop before it stops the engine",
               t.index('"keeper.stop"') < t.index('Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue'))
+    old = (win / "engine-hidden.vbs").read_text()
+    users = [p.name for p in list(win.iterdir()) + list((root / "panel").iterdir()) + [root / "colourmatik/webapp.py"]
+             if p.is_file() and p.suffix in (".ps1", ".cmd", ".js", ".py") and any(x in p.read_text(encoding="utf-8").lower() for x in ("wscript ", '"wscript', "wscript.exe\"", "wscript.shell"))]
+    check("nothing starts VBScript any more (Windows 11 turns it off in 2027); updaters of 2.0.1 and older still find their file",
+          "keeper.py" in old and len(old) < 1200 and not users, f"({users})")
 
 
 def test_review_and_restart():
@@ -537,10 +637,6 @@ def test_review_and_restart():
         finally:
             if sup_env is None: os.environ.pop("XPC_SERVICE_NAME", None)
             else: os.environ["XPC_SERVICE_NAME"] = sup_env
-        vbs = (Path(__file__).resolve().parent.parent / "windows" / "engine-hidden.vbs").read_text()
-        check("the Windows keeper marks its engine as supervised",
-              'sh.Environment("Process")("COLOURMATIK_KEEPER") = "1"' in vbs
-              and vbs.index("COLOURMATIK_KEEPER") < vbs.index("sh.Run cmd, 0, True"))
         st = (Path(__file__).resolve().parent.parent / "mac" / "app" / "engine-starter.applescript").read_text()
         check("the Mac starter kickstarts a held job and re-registers a missing one",
               "launchctl kickstart" in st and "launchctl bootstrap" in st)
@@ -551,10 +647,9 @@ def test_review_and_restart():
                   and "colourMatik Engine.app" in js)
         uxp = (Path(__file__).resolve().parent.parent / "colourmatik-uxp/main.js").read_text()
         check("Premiere's panel never tries to launch a script on Windows (Premiere would refuse the panel)",
-              "engine-hidden.vbs" not in uxp and "Start menu" in uxp)
+              "keeper.py" not in uxp and "engine-hidden" not in uxp and "Start menu" in uxp)
         iw = (Path(__file__).resolve().parent.parent / "windows/install-windows.ps1").read_text()
-        check("Setup adds the Start menu entry that panel points at", '"colourMatik Engine.lnk"' in iw
-              and '$User.Programs' in iw)
+        check("Setup adds the Start menu entry that panel points at", '--links $User.Startup $User.Programs' in iw)
     finally:
         W._REPORTS, W._MATCH_LOG = saved[0], saved[1]
         W._JOBS.clear(); W._JOBS.update(saved[2])
@@ -604,7 +699,7 @@ def test_bundled_runtime():
           "$_.Name -ne 'runtime'" in fl and "runtime.new" in fl)
     wu = rd("windows/update-windows.cmd")
     check("switch-runtime.ps1 runs after the engine is stopped and before the new keeper",
-          wu.index("'colourmatik.webapp'") < wu.index("switch-runtime.ps1") < wu.index('start "" wscript'))
+          wu.index("'colourmatik.webapp'") < wu.index("switch-runtime.ps1") < wu.index('keeper.py"', wu.index("switch-runtime.ps1")))
     iw = rd("windows/install-windows.ps1")
     check("Setup downloads nothing, and stops the engine before replacing its Python",
           "winget" not in iw + ps + rd("windows/setup/colourMatik.nsi") and
@@ -992,19 +1087,27 @@ def test_windows_desktop_user():
         t = rd(f"windows/{f}.ps1")
         check(f"{f}.ps1 asks who the person at the desktop is", 'desktop-user.ps1")' in t and "Get-DesktopUser" in t)
         check(f"{f}.ps1 guesses no profile folder", '"Users"' not in t and "HKCU" not in t and 'GetFolderPath("' not in t)
-    vbs, st, up = rd("windows/engine-hidden.vbs"), rd("windows/start-for-user.ps1"), rd("windows/update-windows.cmd")
+    kp, st, up = rd("windows/keeper.py"), rd("windows/start-for-user.ps1"), rd("windows/update-windows.cmd")
+    main = kp[kp.index("def main("):]
     check("a keeper with admin rights hands over before it takes the lock, and never hands over twice",
-          vbs.index('If how <> "/asuser" Then') < vbs.index('start-for-user.ps1"""') < vbs.index("OpenTextFile(lockPath")
-          and '/handover' in st and "-RunLevel Limited" in st)
+          main.index('if how != "--asuser" and') < main.index('"start-for-user.ps1"') < main.index("keep()")
+          and '--handover' in st and "-RunLevel Limited" in st)
     check("the task that starts it runs on battery, without a time limit, at normal priority",
           all(x in st for x in ("-AllowStartIfOnBatteries", "-DontStopIfGoingOnBatteries", "-ExecutionTimeLimit ([TimeSpan]::Zero)", "-Priority 4")))
     check("an update approved by another administrator writes where the panel looks",
           up.index('set "APPDATA=%%~fi') < up.index('set "CMKPROG=%APPDATA%'))
     check("an install in the administrator's folder is moved to its user once, never in a loop",
           st.index("-not $env:COLOURMATIK_MOVED") < st.index('$env:COLOURMATIK_MOVED = "1"') < st.index("install-windows.ps1") < st.index("Register-ScheduledTask"))
+    import subprocess, tempfile, site
+    tmp = Path(tempfile.mkdtemp(prefix="cmk-user-")); env = {**os.environ, "PYTHONUSERBASE": str(tmp)}; env.pop("PYTHONNOUSERSITE", None)
+    where = Path(subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"], env=env, capture_output=True, text=True).stdout.strip())
+    (where / "numpy").mkdir(parents=True); (where / "numpy/__init__.py").write_text("raise ImportError('mine')")
+    code = "import site, sys; site.ENABLE_USER_SITE = True; sys.path.insert(1, site.getusersitepackages()); import colourmatik.lut; print('ok')"
+    r = subprocess.run([sys.executable, "-W", "ignore", "-c", code], env=env, cwd=root, capture_output=True, text=True)
+    check("a NumPy the user installed for themselves does not reach the engine", "ok" in r.stdout, f"({r.stderr[-120:]})")
     from colourmatik import webapp as W
     check("a user folder the effect can read brings no warning", W._effect_can_read("C:\\\\Users\\\\Tom & Ann" if os.name == "nt" else "/Users/Şevki"))
-    odd = [p.name for p in sorted((root / "windows").iterdir()) if p.suffix in (".ps1", ".cmd", ".vbs") and not p.read_bytes().isascii()]
+    odd = [p.name for p in sorted((root / "windows").iterdir()) if p.suffix in (".ps1", ".cmd", ".vbs", ".py") and not p.read_bytes().isascii()]
     check("every Windows script is plain ASCII (PowerShell 5.1 reads them as ANSI)", not odd, f"({odd})")
 
 
@@ -1088,11 +1191,11 @@ def test_windows_update_log():
     (win / "install-panel.ps1").write_text('Write-Output "stub panel: installed"\n', encoding="utf-8")
     (win / "switch-runtime.ps1").write_text('Write-Output "stub switch-runtime"\n', encoding="utf-8")
     (win / "install-effect.ps1").write_text('$ErrorActionPreference = "Stop"\nthrow "stub effect: access denied"\n', encoding="utf-8")
-    (win / "engine-hidden.vbs").write_text(
-        'Set sh = CreateObject("WScript.Shell")\nSet fso = CreateObject("Scripting.FileSystemObject")\ns = ""\n'
-        'For Each e In sh.Environment("Process")\n  If UCase(Left(e, 3)) = "CMK" Then s = s & e & ";"\nNext\n'
-        'Set f = fso.OpenTextFile(fso.GetParentFolderName(WScript.ScriptFullName) & "\\..\\..\\restart.txt", 8, True)\n'
-        'f.WriteLine "[" & s & "]"\nf.Close\n', encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(sb / "app" / ".venv")], check=True)
+    (win / "keeper.py").write_text(
+        'import os\ns = ";".join(k for k in os.environ if k.upper().startswith("CMK"))\n'
+        'with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "restart.txt"), "a") as f:\n'
+        '    f.write("[" + s + "]\\n")\n', encoding="utf-8")
     prog, log = data_dir / "update_progress", data_dir / "update.log"
 
     def finished(timeout=120, ends=("100|", "FAIL|")):

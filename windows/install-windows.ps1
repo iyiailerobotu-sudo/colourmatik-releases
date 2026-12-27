@@ -24,8 +24,8 @@ if (-not $User.IsMe) {
 if (Test-Path (Join-Path $Root ".git")) { $InstallDir = $Root }   # real checkout -> in place
 else { $InstallDir = Join-Path $env:USERPROFILE "colourMatik" }
 
-# Stop the engine on purpose: keeper.stop first, so its keeper (engine-hidden.vbs)
-# leaves instead of starting it again.
+# Stop the engine on purpose: keeper.stop first, so its keeper (keeper.py) leaves
+# instead of starting it again.
 function Stop-Engine {
     $data = @(Join-Path $env:APPDATA "colourMatik")
     # (a Setup before 2.0.1 could leave a keeper in the administrator's account)
@@ -36,8 +36,16 @@ function Stop-Engine {
         New-Item -ItemType File -Force -Path (Join-Path $d "keeper.stop") | Out-Null
     }
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match "colourmatik" -and $_.Name -match "python|pythonw" } |
+        Where-Object { $_.CommandLine -match "colourmatik" -and $_.CommandLine -notmatch "keeper\.py" -and $_.Name -match "python" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    # wait for the keeper to leave: it holds keeper.lock, and runs on the files
+    # that are about to be replaced
+    foreach ($d in $data) {
+        $lock = Join-Path $d "keeper.lock"
+        for ($i = 0; $i -lt 30 -and (Test-Path $lock); $i++) {
+            try { [IO.File]::Open($lock, "Open", "Write", "Read").Close(); break } catch { Start-Sleep -Milliseconds 500 }
+        }
+    }
     Start-Sleep 1
 }
 
@@ -111,32 +119,13 @@ function Phase-Effect {
     }
 }
 
-# A shortcut to the keeper. WScript.Shell writes one in the Windows code page: for
-# a user folder with a letter outside it (a Turkish name on an English Windows) it threw,
-# and the engine was not even started. Explorer's own link object is Unicode; it
-# needs a link to begin with, made under a plain name and copied into place.
-function Save-EngineLink([string]$dir) {
-    $tmp = Join-Path $env:SystemRoot "Temp\colourMatik-engine.lnk"
-    try {
-        $w = (New-Object -ComObject WScript.Shell).CreateShortcut($tmp)
-        $w.TargetPath = Join-Path $env:SystemRoot "System32\wscript.exe"; $w.Save()
-        $l = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $tmp)).ParseName((Split-Path $tmp -Leaf)).GetLink
-        $l.Path = Join-Path $InstallDir "windows\engine-hidden.vbs"
-        $l.WorkingDirectory = $InstallDir
-        $l.Description = "Start the colourMatik engine"
-        $l.Save()
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        Copy-Item -LiteralPath $tmp (Join-Path $dir "colourMatik Engine.lnk") -Force
-    } catch { Write-Warning "Could not write the engine's shortcut in $dir ($_)." }
-    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-}
-
 function Phase-Autostart {
     Write-Host "==> Making the engine start automatically at login..."
-    Save-EngineLink $User.Startup
-    # ...and in the Start menu, to start it by hand: Premiere's panel cannot start
-    # programs on Windows, so its "Start engine" points here.
-    Save-EngineLink $User.Programs
+    # (in the Start menu too, to start it by hand: Premiere's panel cannot start
+    # programs on Windows, so its "Start engine" points there)
+    $scripts = Join-Path $InstallDir ".venv\Scripts"; $keeper = Join-Path $InstallDir "windows\keeper.py"
+    & "$scripts\python.exe" -I $keeper --links $User.Startup $User.Programs
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Could not write the engine's shortcuts." }
     # Before 2.0.1 these went to the administrator who typed the password: there,
     # their next login would start an old engine on the port this one needs. Left
     # alone when that administrator edits too.
@@ -149,11 +138,11 @@ function Phase-Autostart {
     # An old engine process holding port 8765 silently kills every newer one at
     # bind - a machine can look "fully installed" while an ancient engine keeps
     # serving (seen in the field: disk at 1.6.6, port answering 0.2.0).
-    # keeper.stop first (Stop-Engine): the keeper (engine-hidden.vbs) restarts an
-    # engine that stops, and must leave instead. The keeper started below takes over
-    # (it hands itself to the person at the desktop: start-for-user.ps1).
+    # keeper.stop first (Stop-Engine): the keeper restarts an engine that stops, and
+    # must leave instead. The keeper started below takes over (it hands itself to the
+    # person at the desktop: start-for-user.ps1).
     Stop-Engine
-    Start-Process wscript -ArgumentList "`"$InstallDir\windows\engine-hidden.vbs`"" -WindowStyle Hidden
+    Start-Process "$scripts\pythonw.exe" -ArgumentList "-I `"$keeper`"" -WorkingDirectory $InstallDir
 }
 
 switch ($Phase) {

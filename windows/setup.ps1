@@ -3,6 +3,10 @@
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
+# Another program's Python settings (PYTHONHOME alone stops this one from starting)
+# and packages the user installed for themselves have no place in the engine's.
+foreach ($v in @("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP")) { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+$env:PYTHONNOUSERSITE = "1"
 
 # What earlier versions shipped and this one no longer has: an update copies over
 # the old program and never took these away (the AI pack alone is 290 MB).
@@ -70,7 +74,10 @@ if (Test-Path $rtPy) {
         }
         Set-Content ".venv.new\RUNTIME_ID" $want -Encoding ascii -NoNewline
         # a folder whose files are in use cannot be renamed: then nothing changed
-        if (Test-Path ".venv") { Rename-Item ".venv" ".venv.old" }
+        # (the engine's keeper, told to leave, may need a second to do it)
+        for ($i = 0; Test-Path ".venv"; $i++) {
+            try { Rename-Item ".venv" ".venv.old" } catch { if ($i -ge 15) { throw }; Start-Sleep 1 }
+        }
         # antivirus can hold the freshly written folder for a moment
         for ($i = 0; -not (Test-Path ".venv"); $i++) {
             try { Rename-Item ".venv.new" ".venv" }

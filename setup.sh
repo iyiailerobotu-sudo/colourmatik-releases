@@ -6,6 +6,10 @@
 set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
+# Another Python's settings, and packages the user installed for themselves, have
+# no place in the engine's (colourmatik/__init__.py does the same when it runs).
+unset PYTHONHOME PYTHONPATH PYTHONSTARTUP
+export PYTHONNOUSERSITE=1
 
 # Optional progress reporting: when COLOURMATIK_PROGRESS is set to a file path,
 # write "PCT|CAP|message" stage markers there (read by the installer progress bar).

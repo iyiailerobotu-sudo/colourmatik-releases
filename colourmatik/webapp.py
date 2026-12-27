@@ -1034,7 +1034,7 @@ def _effect_can_read(folder: str) -> bool:
 
 def _supervised() -> bool:
     """Will something start this engine again if it exits? launchd sets
-    XPC_SERVICE_NAME to the job's label; the Windows keeper (engine-hidden.vbs)
+    XPC_SERVICE_NAME to the job's label; the Windows keeper (keeper.py)
     sets COLOURMATIK_KEEPER. An engine started by hand, or left running by an
     installer older than 1.8.5, has neither."""
     if os.name == "nt":
@@ -1059,11 +1059,11 @@ def restart():
     if not sup:
         try:
             if os.name == "nt":
-                vbs = root / "windows" / "engine-hidden.vbs"
-                if not vbs.exists():
+                pyw, keeper = root / ".venv" / "Scripts" / "pythonw.exe", root / "windows" / "keeper.py"
+                if not (pyw.exists() and keeper.exists()):
                     return JSONResponse({"ok": False, "error": "the engine keeper is missing - run colourMatik Setup again"}, status_code=409)
                 # its keeper waits until this engine is gone, then starts a new one
-                subprocess.Popen(["wscript", str(vbs)], cwd=str(root), stdin=subprocess.DEVNULL,
+                subprocess.Popen([str(pyw), "-I", str(keeper)], cwd=str(root), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=(0x08000000 | 0x00000200))
             else:

@@ -19,7 +19,7 @@ function Check($name, $ok, $detail = "") {
 }
 function Answers { try { (Invoke-RestMethod "http://127.0.0.1:8765/version" -TimeoutSec 2).version } catch { $null } }
 function WaitAnswer($sec) { for ($i = 0; $i -lt $sec; $i++) { $v = Answers; if ($v) { return $v }; Start-Sleep 1 }; return $null }
-function Keepers { @(Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" | Where-Object { $_.CommandLine -match "engine-hidden" }) }
+function Keepers { $k = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -match "keeper\.py" }); $ids = @($k | ForEach-Object { $_.ProcessId }); @($k | Where-Object { $ids -notcontains $_.ParentProcessId }) }     # (.venv's starter and the Python it runs are one)
 function Engines { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match "python" -and $_.CommandLine -match "colourmatik.webapp" }) }
 function Owner($p) { if ($p) { (Invoke-CimMethod -InputObject $p -MethodName GetOwner).User } }
 
@@ -47,16 +47,16 @@ else {
 }
 
 Write-Host "=== a shortcut for a user name outside the code page ==="
-$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo "windows\install-windows.ps1"), [ref]$null, [ref]$null)
-Invoke-Expression ($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Save-EngineLink" }, $true).Extent.Text)
 $name = [string][char]0x15E + "evki " + [char]0x11F + [char]0x131 + [char]0x416
-$InstallDir = "C:\cmkstage\$name\colourMatik"
-New-Item -ItemType Directory -Force -Path "$InstallDir\windows" | Out-Null
-Set-Content -LiteralPath "$InstallDir\windows\engine-hidden.vbs" "WScript.Quit"
-Save-EngineLink "C:\cmkstage\$name\Startup"
+$far = "C:\cmkstage\$name\colourMatik"
+New-Item -ItemType Directory -Force -Path "$far\windows" | Out-Null
+Copy-Item (Join-Path $repo "windows\keeper.py") "$far\windows"
+$anyPy = Join-Path $repo ".venv\Scripts\python.exe"; if (-not (Test-Path $anyPy)) { $anyPy = (Get-Command python).Source }
+& $anyPy -m venv --without-pip "$far\.venv"
+& "$far\.venv\Scripts\python.exe" -I "$far\windows\keeper.py" --links "C:\cmkstage\$name\Startup"
 $f = (New-Object -ComObject Shell.Application).NameSpace("C:\cmkstage\$name\Startup")
-$got = if ($f) { $i = $f.ParseName("colourMatik Engine.lnk"); if ($i) { $i.GetLink.Path } }
-Check "it is written and points at the keeper" ($got -eq "$InstallDir\windows\engine-hidden.vbs") "($(if ($got) { $got.Length }) characters)"
+$got = if ($f) { $i = $f.ParseName("colourMatik Engine.lnk"); if ($i) { $i.GetLink } }
+Check "it is written and starts the keeper" ($got -and $got.Path -eq "$far\.venv\Scripts\pythonw.exe" -and $got.Arguments -eq "-I `"$far\windows\keeper.py`"" -and $got.WorkingDirectory -eq $far) "($(if ($got) { $got.Path.Length + $got.Arguments.Length }) characters)"
 
 # the second administrator, and a way to run a script as them in this session
 $adm = "cmkadmin"
@@ -114,7 +114,7 @@ function Everything($when) {
     Check "$when the engine runs" ($v -and $v -eq $want) "(version $v, expected $want)"
     Start-Sleep 12                     # and stays after the task that started it is gone
     $e = @(Engines); $k = @(Keepers)
-    Check "$when it runs as the person at the desktop, one keeper" ((Owner $e[0]) -eq $me -and $k.Count -eq 1 -and (Owner $k[0]) -eq $me -and $k[0].CommandLine -match "/asuser") "(engine: $(Owner $e[0]); keepers: $(($k | ForEach-Object { (Owner $_) + ' ' + $_.CommandLine }) -join ' | '))"
+    Check "$when it runs as the person at the desktop, one keeper" ((Owner $e[0]) -eq $me -and $k.Count -eq 1 -and (Owner $k[0]) -eq $me -and $k[0].CommandLine -match "--asuser") "(engine: $(Owner $e[0]); keepers: $(($k | ForEach-Object { (Owner $_) + ' ' + $_.CommandLine }) -join ' | '))"
     $prio = if ($e) { (Get-Process -Id $e[0].ProcessId).PriorityClass }
     Check "$when at normal priority, no task left behind" ("$prio" -eq "Normal" -and -not (Get-ScheduledTask -TaskName "colourMatik engine start" -ErrorAction SilentlyContinue)) "($prio)"
     if (-not (Test-Path "C:\cmkshare\wide.png")) { MakePics (Join-Path $inst ".venv\Scripts\python.exe") }

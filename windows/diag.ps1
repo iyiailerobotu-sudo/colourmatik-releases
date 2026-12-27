@@ -196,9 +196,9 @@ if ($diskVer -and $liveVer -ne $diskVer) {
         Where-Object { $_.CommandLine -match "colourmatik" -and $_.Name -match "python|pythonw" } |
         ForEach-Object { Say ("  killing pid " + $_.ProcessId); Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep 2
-    $vbs = Join-Path $inst "windows\engine-hidden.vbs"
-    if (Test-Path $vbs) { Start-Process wscript -ArgumentList ('"' + $vbs + '"') -WindowStyle Hidden; Say "  engine start requested" }
-    else { Say ("  MISSING " + $vbs + " - run colourMatik Setup again") }
+    $pyw = Join-Path $inst ".venv\Scripts\pythonw.exe"; $keeper = Join-Path $inst "windows\keeper.py"
+    if ((Test-Path $pyw) -and (Test-Path $keeper)) { Start-Process $pyw -ArgumentList ('-I "' + $keeper + '"') -WorkingDirectory $inst; Say "  engine start requested" }
+    else { Say ("  MISSING " + $pyw + " or " + $keeper + " - run colourMatik Setup again") }
     $ok = $null
     for ($i = 0; $i -lt 45; $i++) {
         Start-Sleep 2

@@ -82,7 +82,11 @@ var HOST = {
   startEngine: async function () {
     try {
       var cp = _req("child_process"), os = _req("os"), home = os.homedir();
-      if (os.platform() === "win32") cp.spawn("wscript", [home + "\\colourMatik\\windows\\engine-hidden.vbs"], { detached: true, stdio: "ignore" }).unref();
+      if (os.platform() === "win32") {
+        var root = home + "\\colourMatik\\", py = root + ".venv\\Scripts\\pythonw.exe";
+        if (!_req("fs").existsSync(py)) return "Run colourMatik Setup again.";
+        cp.spawn(py, ["-I", root + "windows\\keeper.py"], { cwd: root, detached: true, stdio: "ignore" }).unref();
+      }
       else cp.spawn("/usr/bin/open", [home + "/colourMatik/mac/colourMatik Engine.app"], { detached: true, stdio: "ignore" }).unref();
       return "";
     } catch (e) { return _err(e); }

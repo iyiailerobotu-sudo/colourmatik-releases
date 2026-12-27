@@ -109,7 +109,7 @@ if exist "colourmatik-cep" (
 )
 <nul set /p "=92|Restarting the engine" > "%CMKPROG%" 2>nul
 echo ==^> Restarting the engine...
-rem The keeper (engine-hidden.vbs) restarts an engine that stops. keeper.stop
+rem The keeper (keeper.py) restarts an engine that stops. keeper.stop
 rem makes it leave instead; the keeper started below takes over and clears it.
 type nul > "%APPDATA%\colourMatik\keeper.stop" 2>nul
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'colourmatik.webapp' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
@@ -121,7 +121,7 @@ rem variables, or its next update takes them for its own (a leaked
 rem CMK_RELAUNCHED=1 is what made updates run this file in place). The keeper
 rem hands itself to the person at the desktop (start-for-user.ps1).
 setlocal
-(for /f "delims==" %%v in ('set CMK 2^>nul') do set "%%v=") & start "" wscript "%CMK_HOME%engine-hidden.vbs"
+(for /f "delims==" %%v in ('set CMK 2^>nul') do set "%%v=") & start "" ".venv\Scripts\pythonw.exe" -I "%CMK_HOME%keeper.py"
 endlocal
 <nul set /p "=100|Done" > "%CMKPROG%" 2>nul
 echo ==^> Updated. Restart Premiere Pro.

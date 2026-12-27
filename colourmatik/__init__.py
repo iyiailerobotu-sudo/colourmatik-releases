@@ -14,4 +14,12 @@ import sys as _sys
 if _sys.platform != "darwin":
     _os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
+# Packages somebody installed for themselves ("pip install --user") come before
+# the ones the engine brings along (.venv sees the bundled runtime's packages as
+# the system's): another NumPy there, and the engine does not start.
+import site as _site
+if getattr(_site, "ENABLE_USER_SITE", False):
+    _mine = _os.path.realpath(_site.getusersitepackages())
+    _sys.path[:] = [_p for _p in _sys.path if _os.path.realpath(_p or ".") != _mine]
+
 __version__ = "2.0.1"

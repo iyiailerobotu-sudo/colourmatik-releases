@@ -1,5 +1,5 @@
 # Run a match (tests/windows_match_test.py) and the Windows engine keeper
-# (windows/engine-hidden.vbs) on a real Windows
+# (windows/keeper.py) on a real Windows
 # machine: it starts the engine, one keeper per user, a killed engine comes back,
 # keeper.stop, the updater's hand-over (tests/windows_keeper_test.ps1). First the
 # install and update approved by another administrator (tests/windows_user_test.ps1).
@@ -49,7 +49,7 @@ jobs:
       - name: The updater, for real in a sandbox
         if: always()
         shell: pwsh
-        run: .\.venv\Scripts\python.exe -W ignore -c "from tests import run_tests as t; t.test_windows_update_log(); t.test_names(); t.test_windows_desktop_user(); raise SystemExit(len(t.FAILS))"
+        run: .\.venv\Scripts\python.exe -W ignore -c "from tests import run_tests as t; t.test_windows_engine_keeper(); t.test_windows_update_log(); t.test_names(); t.test_windows_desktop_user(); raise SystemExit(len(t.FAILS))"
 
       - name: A match, stage by stage
         if: always()

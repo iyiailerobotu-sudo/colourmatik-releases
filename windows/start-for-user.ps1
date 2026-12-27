@@ -1,6 +1,6 @@
-# colourMatik - called by engine-hidden.vbs when it runs with admin rights (Setup
-# and the updater do): start the engine's keeper as the person at the desktop,
-# with their everyday rights, exactly as a login does.
+# colourMatik - called by keeper.py when it runs with admin rights (Setup and the
+# updater do): start the engine's keeper as the person at the desktop, with their
+# everyday rights, exactly as a login does.
 #
 # Windows keeps separate drive letters for the everyday and the admin side of an
 # account, so an engine started from Setup said "file not found" for every clip
@@ -30,12 +30,12 @@ if (-not $user.IsMe -and -not $env:COLOURMATIK_MOVED -and -not (Test-Path (Join-
     }
     exit 0
 }
-function Keepers { @(Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" | Where-Object { $_.CommandLine -match "engine-hidden" -and $_.CommandLine -match "/asuser" } | ForEach-Object { $_.ProcessId }) }
+function Keepers { @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -match "keeper\.py" -and $_.CommandLine -match "--asuser" } | ForEach-Object { $_.ProcessId }) }
 $started = $false
 try {
     $before = Keepers
-    $act = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\wscript.exe") `
-        -Argument ('"' + (Join-Path $Here "engine-hidden.vbs") + '" /handover') -WorkingDirectory $Root
+    $act = New-ScheduledTaskAction -Execute ('"' + (Join-Path $Root ".venv\Scripts\pythonw.exe") + '"') `
+        -Argument ('-I "' + (Join-Path $Here "keeper.py") + '" --handover') -WorkingDirectory $Root
     $who = New-ScheduledTaskPrincipal -UserId $user.Sid -LogonType Interactive -RunLevel Limited
     # A task's defaults are wrong for an engine: not on battery, stopped after
     # three days, and at below-normal priority.
