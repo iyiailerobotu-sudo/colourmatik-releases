@@ -313,6 +313,10 @@ def solve(target, reference) -> dict:
     like = float(np.clip((a + b) / 2, 0, 1))
     X, Y, w = _pairs(ref, tgt, sim)
     k, apart = w > 1e-3, 0.0
+    # The black around a subject or an effect shows no change: it stays out of the averages.
+    lit = tgt["c"].max(-1) > 0.03
+    c = tgt["c"][lit] if lit.sum() >= 8 else tgt["c"]
+    now = oklab(c)
     # The direct fit believes its pairs. Where the shots share little the pairs are
     # wrong (on unrelated photos it left 10.2, the network 3.6, doing nothing 5.7),
     # so it only gets a say as the two shots become alike.
@@ -320,7 +324,7 @@ def solve(target, reference) -> dict:
     if trust > 0 and k.sum() >= 20:
         X, Y, w = X[k], Y[k], w[k]
         v = _fit(X, Y, w)
-        apart = float(np.linalg.norm(oklab(apply_controls(u, tgt["c"])) - oklab(apply_controls(v, tgt["c"])), axis=1).mean() * 100)
+        apart = float(np.linalg.norm(oklab(apply_controls(u, c)) - oklab(apply_controls(v, c)), axis=1).mean() * 100)
         u = u + trust * (v - u) / 2
         u = u + trust * (_colourful(u, X, Y, w) - u)
     # Two answers that contradict each other: the mean of a dark blue and a flat
@@ -328,33 +332,37 @@ def solve(target, reference) -> dict:
     # and the clip is left as it is. (Of 199 pairs of similar photos 33 came out
     # with grey whites; 6 with this. The film exam did not lose anything.)
     sure = float(np.clip((10.0 - apart) / 5.0, 0, 1))
-    if _bw(ref["c"]) and not _bw(tgt["c"]):             # a black-and-white reference asks for black and white
+    grey = _bw(ref["c"], like) and not _bw(tgt["c"], 1.0)
+    if grey:                                            # a black-and-white reference asks for black and white
         u, sure = np.array([u[0], 0, 0, u[3], 0, 0, u[6], 0, 0, 0]) * sure, 1.0
         u[9] = -8.0 / UNIT[9]
     # A correction no larger than the method's own error is as likely to hurt as
     # to help: it fades out, so shots that already match are left alone.
     # Differences in colour count twice, as they do for the eye.
-    move = float(np.linalg.norm((oklab(apply_controls(u, tgt["c"])) - oklab(tgt["c"])) * [1, 2, 2], axis=1).mean() * 100)
+    move = float(np.linalg.norm((oklab(apply_controls(u, c)) - now) * [1, 2, 2], axis=1).mean() * 100)
     u = u * sure * move ** 4 / (move ** 4 + _NOISE ** 4)
-    # Two shots of one scene are never two worlds apart: a clip a full stop off, or
-    # as flat as log, asks for 4 to 11. Beyond 12 the film exam was wrong more often
-    # than not (a close-up of backlit wheat went nearly black), so there it stops.
-    now = oklab(tgt["c"])
-    change = lambda k: float(np.linalg.norm(oklab(apply_controls(u * k, tgt["c"])) - now, axis=1).mean() * 100)
-    if change(1.0) > 12:
+    # A clip a full stop off, or as flat as log, asks for a change of 4 to 11; two
+    # stops for 20. That much is only done when both answers say so about shots that
+    # show the same things: next to a wide shot of the field (likeness 0.66) a close-up
+    # of backlit wheat came out nearly black. The same place has 0.75 and more.
+    agree = float(np.clip((like - 0.70) / 0.10, 0, 1) * np.clip((3.5 - apart) / 1.5, 0, 1))
+    most = 12 + 60 * agree
+    change = lambda k: float(np.linalg.norm(oklab(apply_controls(u * k, c)) - now, axis=1).mean() * 100)
+    if not grey and change(1.0) > most:
         lo, hi = 0.0, 1.0
         for _ in range(10):
             k = (lo + hi) / 2
-            lo, hi = (k, hi) if change(k) < 12 else (lo, k)
+            lo, hi = (k, hi) if change(k) < most else (lo, k)
         u, sure = u * lo, sure * lo
     return {"controls": u, "expected": exp, "apart": apart, "move": move, "likeness": like, "sure": sure}
 
 
-def _bw(c: np.ndarray) -> bool:
+def _bw(c: np.ndarray, like: float) -> bool:
     """A black-and-white picture, toned or not: its colour, if any, only follows
-    its brightness. (Smoke or a title on black is grey too, and asks for nothing.)"""
+    its brightness. (Smoke or a title on black is grey too: next to a clip that
+    shows something else it asks for nothing.)"""
     lab = oklab(c) * 100
-    if (c.max(-1) < 0.03).mean() > 0.3 or np.hypot(lab[:, 1], lab[:, 2]).mean() > 6:
+    if like < 0.55 and (c.max(-1) < 0.03).mean() > 0.3 or np.hypot(lab[:, 1], lab[:, 2]).mean() > 6:
         return False
     L = (lab[:, 0] - lab[:, 0].mean()) / 50
     A = np.stack([np.ones_like(L), L, L * L], 1)

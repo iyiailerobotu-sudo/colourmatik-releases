@@ -242,7 +242,7 @@ function cm_getSelectedSourcePath(asTarget) {
         // The SOURCE-media time under the playhead: "take the colour from the
         // frame I am showing you", not an average of the whole clip. Time-remap
         // aware; stretch-aware; clamped into the source.
-        var curT = -1;
+        var curT = -1, one = null;
         try {
             var t = cm_timeOn(L, comp);
             if (L.timeRemapEnabled && L.timeRemap) {
@@ -253,7 +253,7 @@ function cm_getSelectedSourcePath(asTarget) {
             }
             var dur = (L.source && L.source.duration) ? L.source.duration : 0;
             if (dur > 0) { if (curT < 0) curT = 0; if (curT > dur - 0.05) curT = Math.max(0, dur - 0.05); }
-            var ms = L.source && L.source.mainSource, one = null;
+            var ms = L.source && L.source.mainSource;
             if (ms && ms.file) one = cm_sequenceFrame(L, path, curT);
             if (one) { path = one; curT = -1; }
             // a frame rate set in Interpret Footage: AE's seconds are not the file's
@@ -267,10 +267,13 @@ function cm_getSelectedSourcePath(asTarget) {
             matched = !!(mine && mine.enabled);
             for (i = 1; i <= par.numProperties; i++) { fx = par.property(i); if (fx.enabled && !(mine && fx.propertyIndex === mine.propertyIndex)) effects++; }
         } catch (eX) {}
+        // a solid, text or adjustment layer is a picture of this comp: its effects are in it
+        var plain = false; try { plain = (L.source instanceof CompItem) || !!L.source.mainSource.file; } catch (eF) {}
+        if (!plain) { effects = 0; if (!asTarget) matched = false; }
         // compId pins the apply to THIS comp — cm_apply must not guess from whatever
         // viewer happens to be active minutes later when the match finishes.
         return cm_res(true, "OK", '"path":"' + cm_esc(path) + '","layerName":"' + cm_esc(L.name) + '","layerIndex":' + L.index + ',"compId":' + comp.id + ',"curT":' + curT +
-                      ',"layerId":' + (L.id || 0) + ',"many":' + many + ',"effects":' + effects + ',"matched":' + matched);
+                      ',"layerId":' + (L.id || 0) + ',"many":' + many + ',"effects":' + effects + ',"matched":' + matched + ',"exact":' + !!one);
     } catch (e) { return cm_res(false, "Error: " + e.toString()); }
 }
 

@@ -1563,13 +1563,21 @@ def test_scene_match():
         sc._run, sc._fit = real_run, real_fit
     check("two answers that contradict each other: the clip is left alone, and the panel is told", q.info["sure"] == 0 and q.info["changed"] < .1 and q.info["confidence"] == "low",
           f"({q.info['apart']} apart, sure {q.info['sure']})")
-    try:        # an answer that would turn day into night
-        sc._run = lambda *a: (np.array([-9., 0, 0, -2., 0, 0, 0, 0, 0, 0]), 1.0, .7, .7); sc._fit = lambda *a: np.array([-9., 0, 0, -2., 0, 0, 0, 0, 0, 0])
-        q = match_shots(close, room[150:560, 200:930], size=17)
+    try:        # an answer that would turn day into night, about shots that are not of the same things - and about the same room
+        night = np.array([-9., 0, 0, -2., 0, 0, 0, 0, 0, 0]); got = []
+        for like in (.66, .85):
+            sc._run = lambda *a: (night, 1.0, like, like); sc._fit = lambda *a: night.copy()
+            got.append(match_shots(close, room[150:560, 200:930], size=17).info)
     finally:
         sc._run, sc._fit = real_run, real_fit
-    check("a correction larger than any two shots of one scene need is held back, and the panel is told", 9 < q.info["changed"] < 13.5 and q.info["sure"] < 1 and q.info["confidence"] == "low",
-          f"(changed {q.info['changed']}, sure {q.info['sure']})")
+    check("a very large correction is held back when only one answer asks for it, and the panel is told", 9 < got[0]["changed"] < 13.5 and got[0]["sure"] < 1 and got[0]["confidence"] == "low",
+          f"(changed {got[0]['changed']}, sure {got[0]['sure']})")
+    check("...and made when both do, about the same room", got[1]["changed"] > 25 and got[1]["sure"] == 1, f"(changed {got[1]['changed']}, sure {got[1]['sure']})")
+    t = np.clip(enc(dec(close.astype(np.float64)) * .25), 0, 1).astype(np.float32); r = match_shots(t, wide, size=33); after = err(apply_lut(t, r.lut), close)
+    check("two stops too dark comes back in full", after < 4 and r.info["sure"] == 1, f"({err(t, close):.1f} -> {after:.1f})")
+    small = room * ((((yy0 := np.mgrid[:720, :1280])[0] / 720 - .5) / .25) ** 2 + ((yy0[1] / 1280 - .5) / .16) ** 2 < 1)[..., None].astype(np.float32)
+    r = match_shots(np.clip(enc(dec(small.astype(np.float64)) * .5), 0, 1).astype(np.float32), wide, size=17)
+    check("a small subject on black that did change is not called unchanged", r.info["changed"] > .7 or r.info["sure"] < 1, f"(changed {r.info['changed']}, like {r.info['likeness']})")
     check("frames of a few pixels are matched without an error", match_shots(close[:6, :6], wide[:5, :7], size=17).info["sure"] == 0)
     u = np.array([-2., 0, 0, 1., 0, 0, .5, 0, 0, 0]); free, kept = sc.controls_lut(u, size=17), sc.controls_lut(u, size=17, white=1., black=1.)
     check("a blown-out sky goes half the way, the black of a cut-out stays black", kept[-1, -1, -1].min() > .5 * (1 + free[-1, -1, -1].max()) - .01 and kept[0, 0, 0].max() < 1e-6 < free[0, 0, 0].max()
@@ -1585,10 +1593,17 @@ def test_scene_match():
     logc = cs.encode(dec(np.clip(close, 0, 1).astype(np.float64)), "SLog3").astype(np.float32); fin = np.clip(wide * 1.5 - .4, 0, 1)
     check("a finished picture is told from log footage", sc.looks_finished(fin, "SLog3") and not sc.looks_finished(logc, "SLog3") and not sc.looks_finished(np.clip((logc * 1023 - 64) / 876, 0, 1), "SLog3") and not sc.looks_finished(fin, "sRGB"))
     a, b = match_shots(logc, fin, tf="SLog3", size=17), match_shots(np.clip(close * 1.5 - .4, 0, 1), wide, tf="SLog3", size=17)
-    check("a finished clip that was called log is matched as what it is, and that is said", b.tf == "sRGB" and "Camera format" in b.info["notice"] and a.tf == "SLog3" and "notice" not in a.info)
+    check("a finished clip that was called log is matched as what it is, and that is said", b.tf == "sRGB" and "Camera format" in b.info["notice"] and a.tf == "SLog3" and a.out_tf == "sRGB" and "finished" in a.info["notice"])
+    dark = lambda x: np.clip(x * 1.5 - .4, 0, 1); a = match_shots(logc, fin, tf="SLog3", size=65); o = apply_lut(logc, a.lut)
+    check("a log clip with a finished reference comes out finished, like the reference", err(o, dark(close)) < .45 * err(logc, dark(close)), f"({err(logc, dark(close)):.1f} -> {err(o, dark(close)):.1f})")
+    both = match_shots(logc, cs.encode(dec(np.clip(wide * 1.0, 0, 1).astype(np.float64)) * 1.6, "SLog3").astype(np.float32), tf="SLog3", size=17)
+    check("two log clips stay log", both.out_tf is None and "notice" not in both.info)
     toned = (grey(wide) * [1, .95, .88]).astype(np.float32); k = apply_lut(close, match_shots(close, toned, size=33).lut)
-    check("a toned black-and-white reference counts as black and white, a dull colour one does not", float(np.ptp(k, axis=-1).max()) < .01 and sc._bw(toned[::30, ::30].reshape(-1, 3)) and not sc._bw((grey(wide) * .85 + wide * .15)[::30, ::30].reshape(-1, 3))
-          and not sc._bw((grey(wide) * (np.arange(1280) < 700)[:, None])[::30, ::30].reshape(-1, 3)))
+    check("a toned black-and-white reference counts as black and white, a dull colour one does not", float(np.ptp(k, axis=-1).max()) < .01 and sc._bw(toned[::30, ::30].reshape(-1, 3), .7) and not sc._bw((grey(wide) * .85 + wide * .15)[::30, ::30].reshape(-1, 3), .7))
+    half = (grey(wide) * (np.arange(1280) < 700)[:, None])[::30, ::30].reshape(-1, 3)
+    check("smoke or a title on black asks a different shot for nothing; a night scene in black and white does ask the same place", not sc._bw(half, .5) and sc._bw(half, .7))
+    vivid = np.clip(close + (close - grey(close)) * 1.5, 0, 1); k = apply_lut(vivid, match_shots(vivid, grey(wide), size=33).lut)
+    check("a black-and-white reference takes all colour from a vivid clip too", float(np.ptp(k, axis=-1).max()) < .01, f"({float(np.ptp(k, axis=-1).max()):.3f})")
     from colourmatik.match import look_lut
     dark = np.clip(room * .25, 0, 1).astype(np.float32); L = look_lut(dark, np.clip(room * .6 + .3, 0, 1).astype(np.float32)); s = L[np.arange(5), np.arange(5), np.arange(5)] * 255
     check("Overall look: the darkest shades stay close together", np.diff(s, axis=0).max() / (255 / 64) < 5.01, f"({s[:, 0].round(1)})")

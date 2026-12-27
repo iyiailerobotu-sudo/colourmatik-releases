@@ -521,12 +521,13 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
     # face finder looks at single frames
     _nf = lambda path, n: n if Path(path).suffix.lower() not in cmio.IMAGE_EXTS else 1
     _report = lambda p, m: _set_progress(job_id, 0.16 + p * 0.66, m)
-    res = None
+    res, out_tf = None, tf
     if smart:
         try:
             res = match_shots(src, ref, tf=tf, src_frames=_nf(src_path, src_n),
                               tgt_frames=_nf(ref_path, ref_n), progress=_report)
             corresponded, tf = res.corresponded, res.tf          # (a finished clip called log is read as what it is)
+            out_tf = res.out_tf or tf
         except Exception:
             # The vision model could not run on this machine: the 1.x engine
             # still gives an answer, and the log says why.
@@ -581,7 +582,7 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
     montage, db, da = "", None, None
     _set_progress(job_id, 0.92, "Rendering the preview")
     if preview and not fast:
-        montage, db, da = _preview_dataurl(ref1, src1, apply_lut(src1, res.lut), tf, corresponded, job)
+        montage, db, da = _preview_dataurl(ref1, src1, apply_lut(src1, res.lut), out_tf, corresponded, job)
 
     rid = uuid.uuid4().hex
     # Store SMALL COPIES of the frames. src1/ref1 are numpy VIEWS into the full
@@ -596,7 +597,7 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
         arr = _Im.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype("uint8")).resize((tw, th))
         return (np.asarray(arr, dtype=np.float32) / 255.0)
     small_src, small_ref = _small(src1), _small(ref1)
-    _remember(rid, cube, {"lut": np.asarray(res.lut, dtype=np.float32), "tf": tf, "info": res.info,
+    _remember(rid, cube, {"lut": np.asarray(res.lut, dtype=np.float32), "tf": tf, "out_tf": out_tf, "info": res.info,
                           "src1": small_src, "ref1": small_ref,
                           "corresponded": corresponded, "alts": res.alts,
                           "scores": res.scores, "method": res.method,
@@ -815,7 +816,7 @@ def effect_lut(req: EffectLutReq):
                                 size=j["lut"].shape[0], tf=j["tf"])
         if req.trims:
             t = {k: float(v) for k, v in req.trims.items() if k in scene_mod.TRIMS and v is not None and np.isfinite(float(v))}
-            lut = scene_mod.trim_lut(np.asarray(lut, dtype=np.float64), t, j["tf"])
+            lut = scene_mod.trim_lut(np.asarray(lut, dtype=np.float64), t, j.get("out_tf") or j["tf"])
             j["trims"] = t
         else:
             j["trims"] = {}

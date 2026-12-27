@@ -173,6 +173,11 @@ const T = {
       c = await say({ kind: "scene", alike: true, sure: 1, changed: 8, confidence: "medium" }), d = await say({ kind: "scene", alike: true, sure: 0.5, changed: 5, confidence: "low" }), e = await say({ kind: "scene", alike: true, confidence: "high" });
     check("an unchanged picture is explained: already alike, or too different", /already have the same/.test(a[0]) && /left almost as it was/.test(b[0]) && a[1] && b[1] && !c[1] && /now have the same colour/.test(c[0]) && /held back/.test(d[0]) && /now have/.test(e[0]), [a, b, c, d, e]);
   },
+  async offline() {
+    const p = premiere({ engine: { handle: (path) => path === "/update_check" && { ok: false, version: "0.0.1", cached: true, error: "OSError: offline" } } });
+    await wait(60); await p.click("update-link"); await wait(120);
+    check("\"Check for updates\" without a connection does not say Up to date", !/up to date/i.test(p.el("update-link").textContent + p.status()), [p.el("update-link").textContent, p.status()]);
+  },
   async messages() {
     const p = premiere({ pr: { timeline: [clip({ path: "/a.mov" })] }, engine: { home: "/Users/x/", handle: (path) => path === "/frame" && { ok: false, error: "'a.mov' was not found. Is its drive connected?" } } });
     await wait(80); const calm = p.status(); await p.click("srcBtn"); await wait(30);

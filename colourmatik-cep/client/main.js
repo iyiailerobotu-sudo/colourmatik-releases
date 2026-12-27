@@ -73,7 +73,7 @@ var HOST = {
     if (!s.ok) return { path: null, message: s.message };
     return { path: s.path, name: s.layerName || null, at: (typeof s.curT === "number" && s.curT >= 0) ? s.curT : null, start: null, end: null,
              layer: s.layerIndex || 0, comp: s.compId || 0, layerName: s.layerName || null, layerId: s.layerId || 0,
-             many: s.many || 1, effects: s.effects || 0, matched: !!s.matched };
+             many: s.many || 1, effects: s.effects || 0, matched: !!s.matched, exact: !!s.exact };
   },
   home: async function () { return _req("os").homedir(); },
   canApply: function (clip) { return !!(clip && clip.layer); },
@@ -201,6 +201,7 @@ async function _fillCard(side, clip) {
     if (j && j.error && _engineUp && !_busy) setStatus("Can't read this " + HOST.item + ".", j.error, "error");   // why, before Match is clicked
   }
 }
+const _oneFrame = (c) => typeof c.at === "number" || c.exact === true;
 async function _pick(side) {
   if (_busy === "update") return setStatus("Updating colourMatik.", "Matching is paused until the update is done.", "busy");
   if (_busy) return;
@@ -217,7 +218,7 @@ async function _pick(side) {
     refreshRun();
     if (side === "src" && !HOST.canApply(clip)) setStatus("Target set.", "It is not on the timeline, so the match can be shown but not applied. Select it on the timeline to apply it.", "idle");
     else if (_note(side, clip)) setStatus(state.ref && state.target ? "Ready." : "Note.", _note(side, clip), "idle");
-    else if (state.ref && state.target) setStatus("Ready.", typeof state.ref.at === "number" && typeof state.target.at === "number" ? "The frame under the playhead is the one that is matched." : "The playhead is not on both clips, so several moments of each are used.", "idle");
+    else if (state.ref && state.target) setStatus("Ready.", _oneFrame(state.ref) && _oneFrame(state.target) ? "The frame under the playhead is the one that is matched." : "The playhead is not on both clips, so several moments of each are used.", "idle");
     else setStatus("", side === "ref" ? "Now select the " + HOST.item + " to change and click Target." : "Now select the " + HOST.item + " with the look you want and click Reference.", "idle");
     await _fillCard(side, clip);
   } catch (e) { setStatus("Error.", _err(e), "error"); }
@@ -542,7 +543,7 @@ async function _engineVersion() { const v = await _version(3000); return v ? v.v
  * for a restart for ever, and never looked for the next version. */
 async function _latestRelease(force) {
   const j = await getJSON("/update_check" + (force ? "?force=1" : ""), 20000);
-  if (!j || (!j.version && !j.ok)) throw new Error((j && j.error) || "no answer");
+  if (!j || !j.ok) throw new Error((j && j.error) || "no answer");
   return j;
 }
 function _sayRestart(v) {

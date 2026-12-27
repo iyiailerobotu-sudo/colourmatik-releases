@@ -43,6 +43,9 @@ class MatchResult:
     # What the judge measured on each candidate (name -> naturalness numbers),
     # for the real-footage evaluation sheets.
     judge: dict = field(default_factory=dict)
+    # The format the LUT's colours come out in, when that is not `tf`: a log clip
+    # matched to a finished reference comes out finished.
+    out_tf: str | None = None
     # match_shots(): what the panel tells the user about the match
     # (kind, confidence, likeness, expected error, the ten controls).
     info: dict = field(default_factory=dict)
@@ -58,8 +61,11 @@ _SAME_FRAME = 0.95
 _SAME_PLACE = 0.55
 
 
+_FINISHED = "The reference is a finished picture, not camera log, so the clip comes out finished too: no log conversion is needed after it."
+
+
 def look_lut(src_enc: np.ndarray, tgt_enc: np.ndarray, tf: str = "sRGB", size: int = 65,
-             src_frames: int = 1, tgt_frames: int = 1, seed: int = 0, sample: int = 200_000, ref_tf: str | None = None) -> np.ndarray:
+             src_frames: int = 1, tgt_frames: int = 1, seed: int = 0, sample: int = 200_000) -> np.ndarray:
     """The look transfer (transforms.fit_look) of one pair, as a guarded LUT."""
     rng = np.random.default_rng(seed)
     pick = lambda n: rng.choice(n, sample, replace=False) if n > sample else np.arange(n)
@@ -73,7 +79,7 @@ def look_lut(src_enc: np.ndarray, tgt_enc: np.ndarray, tf: str = "sRGB", size: i
         ft = mt.reshape(-1)[j] if mt is not None else None
     except Exception:
         fs = ft = None
-    f = tf_mod.fit_look(cs.decode(S[i], tf), cs.decode(T[j], ref_tf or tf), skin_src=skin_probability(S[i]), face_src=fs, face_tgt=ft)
+    f = tf_mod.fit_look(cs.decode(S[i], tf), cs.decode(T[j], tf), skin_src=skin_probability(S[i]), face_src=fs, face_tgt=ft)
     lut = build_lut(f, size=size, tf=tf)
     lut = steep_guard(lut, lut)
     if cs.is_display_tf(tf):
@@ -111,6 +117,7 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
         tf = "sRGB"
     if scene.looks_finished(tgt_enc, said):
         ref_tf = "sRGB"
+    finish = ref_tf != tf and cs.is_display_tf(ref_tf)
 
     def frames(a, n):
         h = a.shape[0] // max(1, n)
@@ -122,15 +129,28 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
         p(0.20, "Same frame: matching pixel by pixel")
         res = match(src_enc, tgt_enc, corresponded=True, tf=tf, size=size, seed=seed)
         res.info = {"kind": "same frame", "confidence": "high", "likeness": 1.0, "expected": 0.5, "changed": 9.0}
+        if finish:
+            res.out_tf, res.info["notice"] = ref_tf, _FINISHED
         return res
+    # A log clip and a finished reference: the person wants the clip to look like
+    # that. So it is matched as it looks on a screen, and comes out finished.
+    log_tf, codes = tf, src_enc
+    if finish:
+        S = [scene.to_display(f, tf).astype(np.float32) for f in S]
+        src_enc, tf = np.concatenate(S, axis=0), ref_tf
     p(0.15, "Finding the same things in both shots")
     with ThreadPoolExecutor(1) as ex:                   # the second look is made meanwhile
-        look = ex.submit(look_lut, src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed, ref_tf=ref_tf)
+        look = ex.submit(look_lut, src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed)
         sol = scene.solve([scene.to_display(f, tf) for f in S], [scene.to_display(f, ref_tf) for f in T])
         p(0.70, "Building the grade")
         ramp = lambda v, a, b: float(np.clip((v - a) / (b - a), 0, 1))
         ends = {"white": ramp((src_enc.min(-1) >= 254 / 255).mean(), .002, .01), "black": ramp((src_enc.max(-1) <= 1 / 255).mean(), .3, .5)} if cs.is_display_tf(tf) else {}
         luts = {"scene": scene.controls_lut(sol["controls"], tf, size, **ends), "grade": look.result()}
+    if finish:                                          # from log codes to the screen, then the look
+        ax = np.linspace(0.0, 1.0, size)
+        grid = scene.to_display(np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).reshape(-1, 3), log_tf)
+        luts = {k: apply_lut_points(np.asarray(v, dtype=np.float64), grid).reshape(size, size, size, 3) for k, v in luts.items()}
+        src_enc, tf = codes, log_tf
     like, exp = sol["likeness"], sol["expected"]
     best = "scene"
     conf = scene.confidence(sol) if like >= _SAME_PLACE else "low"
@@ -143,17 +163,21 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
     px = px[np.random.default_rng(seed).integers(0, len(px), 30000)]
     res.sample_src_lin = cs.decode(px, tf).astype(np.float32)
     out = apply_lut(px[None], res.lut)[0]
-    res.sample_tgt_lin = cs.decode(out, tf).astype(np.float32)
-    # What the person sees change, on a screen: "Matched" over an unchanged picture is no answer.
-    changed = float(np.linalg.norm(scene.oklab(scene.to_display(out, tf)) - scene.oklab(scene.to_display(px, tf)), axis=1).mean() * 100)
+    res.sample_tgt_lin = cs.decode(out, ref_tf if finish else tf).astype(np.float32)
+    # What the person sees change, on a screen: "Matched" over an unchanged picture is
+    # no answer. (The black around a subject never changes, and does not count.)
+    old, new = (px, out) if finish else (scene.to_display(px, tf), scene.to_display(out, tf))
+    lit = np.maximum(old, new).max(-1) > 0.03
+    old, new = (old[lit], new[lit]) if lit.mean() > 0.01 else (old, new)
+    changed = float(np.linalg.norm(scene.oklab(new) - scene.oklab(old), axis=1).mean() * 100)
     res.info = {"kind": best, "confidence": conf, "likeness": round(like, 3), "expected": round(exp, 2),
                 "apart": round(sol["apart"], 2), "alike": like >= _SAME_PLACE,
                 "sure": round(sol["sure"], 2), "changed": round(changed, 2),
                 "controls": {k: round(float(v), 3) for k, v in zip(scene.CONTROLS, sol["controls"])}}
     if tf != said:
         res.info["notice"] = "This clip is not camera log, so it was matched as Standard. Set Camera format to Standard for clips like it."
-    elif ref_tf != said:
-        res.notes.append(f"the reference is a finished picture, not {said}: read as such")
+    elif finish:
+        res.out_tf, res.info["notice"] = ref_tf, _FINISHED + (" The shots differ a lot, so compare After with Reference." if conf == "low" else "")
     res.notes.append(f"{best}: the shots are {like:.2f} alike, expected error {exp:.1f}")
     return res
 

@@ -109,7 +109,8 @@ official PiPL build steps apply unmodified.
 
 **Match every clip on the timeline** does the same for all clips against one reference.
 
-**Log footage:** choose the camera's format under *Camera format*. The reference may be log too, or a finished picture.
+**Log footage:** choose the camera's format under *Camera format*. The reference may be log too, or a finished picture:
+then the clip comes out finished as well, and needs no log conversion after the effect.
 
 **Moving a project to another computer:** the effect on a clip holds only the number of its look. The looks
 themselves are the `slot_*.cube` files in `~/Library/Application Support/colourMatik` (Mac) or

@@ -73,7 +73,7 @@ var HOST = {
     if (!s.ok) return { path: null, message: s.message };
     return { path: s.path, name: s.layerName || null, at: (typeof s.curT === "number" && s.curT >= 0) ? s.curT : null, start: null, end: null,
              layer: s.layerIndex || 0, comp: s.compId || 0, layerName: s.layerName || null, layerId: s.layerId || 0,
-             many: s.many || 1, effects: s.effects || 0, matched: !!s.matched };
+             many: s.many || 1, effects: s.effects || 0, matched: !!s.matched, exact: !!s.exact };
   },
   home: async function () { return _req("os").homedir(); },
   canApply: function (clip) { return !!(clip && clip.layer); },

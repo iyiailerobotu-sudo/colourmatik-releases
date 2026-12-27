@@ -178,11 +178,15 @@ if ($Setup) {
     Remove-Item "$here\AppData\Roaming\$lnk" -Force
     $null = AsAdmin @'
 Copy-Item C:\cmkstage\old "$h\colourMatik" -Recurse
+# (its Python environment names the folder it was made in; an install made here names this one.
+# Left as it was, pythonw shows "No Python at ..." in a window nobody sees, and waits.)
+$c = "$h\colourMatik\.venv\pyvenv.cfg"; (Get-Content $c) -replace '[A-Za-z]:\\Users\\[^\\]+\\colourMatik', "$h\colourMatik" | Set-Content $c -Encoding ascii
+Get-Content $c
 $s = "$h\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"; New-Item -ItemType Directory -Force $s | Out-Null
 Set-Content (Join-Path $s "colourMatik Engine.lnk") "x"
 Start-Process wscript ('"' + "$h\colourMatik\windows\engine-hidden.vbs" + '"') -Wait
 '@
-    # (the starter returns at once; the keeper behind it moves the program)
+    # (the keeper behind the starter moves the program, then the engine starts)
     for ($i = 0; $i -lt 240 -and -not ((Test-Path "$here\AppData\Roaming\$lnk") -and (Answers)); $i++) { Start-Sleep 1 }
     Check "the program and its autostart are the person's now" ((Test-Path "$inst\version.json") -and (Test-Path "$here\AppData\Roaming\$lnk"))
     Check "the administrator's login starts no old engine" (-not (Test-Path "$there\AppData\Roaming\$lnk"))

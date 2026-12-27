@@ -414,8 +414,9 @@ _READ_TIMEOUT = 60       # seconds for one frame
 _NO_INDEX = {".mts", ".m2ts", ".m2t", ".ts", ".mpg", ".mpeg", ".vob", ".mod", ".tod"}
 
 
-def _seek(video: str | Path, t: float, info: dict) -> list:
-    """ffmpeg's input arguments for the frame that is on screen at `t`.
+def _seek(video: str | Path, t: float, info: dict, exact: bool = True) -> tuple[list, str]:
+    """ffmpeg's input arguments for the frame that is on screen at `t`, and a filter
+    that has to come first. exact=False: some frame near `t` will do.
 
     ffmpeg gives the first frame AT OR AFTER the time it is asked for, and a frame
     stays on screen until the next one: asking for `t` itself gave the next frame at
@@ -433,17 +434,20 @@ def _seek(video: str | Path, t: float, info: dict) -> list:
     # two 8K clips used 11 GB.
     size = int(info.get("width", 0) or 0) * int(info.get("height", 0) or 0)
     args = ["-threads", "2" if size > 5000 * 2600 else "4"] if size >= 3840 * 1600 else []
-    if ext in _NO_INDEX:
+    if ext in _NO_INDEX and exact:
         pre = max(0.0, s - 12.0)            # land well before it, then decode up to it
-        return args + ["-ss", f"{pre:.6f}", "-i", str(video), "-ss", f"{s - pre:.6f}"]
-    return args + ["-ss", f"{s:.6f}", "-i", str(video)]
+        return args + ["-ss", f"{pre:.6f}", "-i", str(video)], f"trim=start={s - pre:.6f}"
+    return args + ["-ss", f"{s:.6f}", "-i", str(video)], ""
 
 
-def _frame_at(video: str | Path, t: float, max_side: int | None) -> np.ndarray | None:
+def _frame_at(video: str | Path, t: float, max_side: int | None, exact: bool = True) -> np.ndarray | None:
     """The frame at `t`; None when ffmpeg opens the file but has no picture there."""
     info = _probe_video(video)
     extra, hdr_trc = _decode_plan(info)
-    base = [_ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", *_seek(video, t, info), "-frames:v", "1"]
+    where, first = _seek(video, t, info, exact)
+    if first:                               # before the conversion, or every frame on the way is converted too
+        extra = ["-vf", first + "," + extra[1], *extra[2:]] if extra else ["-vf", first]
+    base = [_ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", *where, "-frames:v", "1"]
     # Fast path: the frame comes back through a pipe as a PPM (raw bytes with a
     # header that carries the REAL output size, so a phone clip that ffmpeg
     # auto-rotates cannot be misread) - no temp file, no PNG encode/decode.
@@ -477,7 +481,7 @@ def _frame_at(video: str | Path, t: float, max_side: int | None) -> np.ndarray |
 
 
 def extract_frame(video: str | Path, t: float | None = None,
-                  max_side: int | None = MAX_SIDE) -> np.ndarray:
+                  max_side: int | None = MAX_SIDE, exact: bool = True) -> np.ndarray:
     """Extract one representative frame (default: middle) as encoded float RGB,
     area-downscaled to max_side on the long side (None = native size)."""
     name = Path(video).name
@@ -504,7 +508,7 @@ def extract_frame(video: str | Path, t: float | None = None,
     # Take the nearest earlier frame there is.
     for at in first + [t] + ([max(0.0, t - 0.25)] + [t * k for k in (0.9, 0.75, 0.5, 0.25)] if dur else []) + [0.0]:
         try:
-            img = _frame_at(video, at, max_side)
+            img = _frame_at(video, at, max_side, exact)
         except subprocess.TimeoutExpired as e:
             raise MediaTimeout(f"'{name}' did not answer. Is its drive connected?") from e
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
@@ -595,7 +599,7 @@ def extract_frames(video: str | Path, n: int = 3,
     # two clips are already decoded in parallel one level up)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(4, len(times))) as ex:
-        frames = list(ex.map(lambda tt: _strip_black_bars(extract_frame(video, tt, max_side=max_side)),
+        frames = list(ex.map(lambda tt: _strip_black_bars(extract_frame(video, tt, max_side=max_side, exact=False)),
                              times))
     if m > n:
         frames = _keep_dominant(frames, n)
