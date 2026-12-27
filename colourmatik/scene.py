@@ -303,7 +303,7 @@ def solve(target, reference) -> dict:
     target = target if isinstance(target, list) else [target]
     reference = reference if isinstance(reference, list) else [reference]
     if min(f.shape[0] * f.shape[1] for f in target + reference) < 64:
-        return {"controls": np.zeros(10), "expected": 9.0, "apart": 9.0, "move": 0.0, "likeness": 0.0}
+        return {"controls": np.zeros(10), "expected": 9.0, "apart": 9.0, "move": 0.0, "likeness": 0.0, "sure": 0.0}
     _load()
     with ThreadPoolExecutor(3) as ex:                   # NumPy lets go of the GIL in the big products
         seen = list(ex.map(look_at, reference[:3] + target[:3]))
@@ -336,14 +336,25 @@ def solve(target, reference) -> dict:
     # Differences in colour count twice, as they do for the eye.
     move = float(np.linalg.norm((oklab(apply_controls(u, tgt["c"])) - oklab(tgt["c"])) * [1, 2, 2], axis=1).mean() * 100)
     u = u * sure * move ** 4 / (move ** 4 + _NOISE ** 4)
+    # Two shots of one scene are never two worlds apart: a clip a full stop off, or
+    # as flat as log, asks for 4 to 11. Beyond 12 the film exam was wrong more often
+    # than not (a close-up of backlit wheat went nearly black), so there it stops.
+    now = oklab(tgt["c"])
+    change = lambda k: float(np.linalg.norm(oklab(apply_controls(u * k, tgt["c"])) - now, axis=1).mean() * 100)
+    if change(1.0) > 12:
+        lo, hi = 0.0, 1.0
+        for _ in range(10):
+            k = (lo + hi) / 2
+            lo, hi = (k, hi) if change(k) < 12 else (lo, k)
+        u, sure = u * lo, sure * lo
     return {"controls": u, "expected": exp, "apart": apart, "move": move, "likeness": like, "sure": sure}
 
 
 def _bw(c: np.ndarray) -> bool:
     """A black-and-white picture, toned or not: its colour, if any, only follows
-    its brightness."""
+    its brightness. (Smoke or a title on black is grey too, and asks for nothing.)"""
     lab = oklab(c) * 100
-    if np.hypot(lab[:, 1], lab[:, 2]).mean() > 6:
+    if (c.max(-1) < 0.03).mean() > 0.3 or np.hypot(lab[:, 1], lab[:, 2]).mean() > 6:
         return False
     L = (lab[:, 0] - lab[:, 0].mean()) / 50
     A = np.stack([np.ones_like(L), L, L * L], 1)

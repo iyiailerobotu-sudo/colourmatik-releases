@@ -1545,6 +1545,14 @@ def test_scene_match():
         sc._run, sc._fit = real_run, real_fit
     check("two answers that contradict each other: the clip is left alone, and the panel is told", q.info["sure"] == 0 and q.info["changed"] < .1 and q.info["confidence"] == "low",
           f"({q.info['apart']} apart, sure {q.info['sure']})")
+    try:        # an answer that would turn day into night
+        sc._run = lambda *a: (np.array([-9., 0, 0, -2., 0, 0, 0, 0, 0, 0]), 1.0, .7, .7); sc._fit = lambda *a: np.array([-9., 0, 0, -2., 0, 0, 0, 0, 0, 0])
+        q = match_shots(close, room[150:560, 200:930], size=17)
+    finally:
+        sc._run, sc._fit = real_run, real_fit
+    check("a correction larger than any two shots of one scene need is held back, and the panel is told", 9 < q.info["changed"] < 13.5 and q.info["sure"] < 1 and q.info["confidence"] == "low",
+          f"(changed {q.info['changed']}, sure {q.info['sure']})")
+    check("frames of a few pixels are matched without an error", match_shots(close[:6, :6], wide[:5, :7], size=17).info["sure"] == 0)
     u = np.array([-2., 0, 0, 1., 0, 0, .5, 0, 0, 0]); free, kept = sc.controls_lut(u, size=17), sc.controls_lut(u, size=17, white=1., black=1.)
     check("a blown-out sky goes half the way, the black of a cut-out stays black", kept[-1, -1, -1].min() > .5 * (1 + free[-1, -1, -1].max()) - .01 and kept[0, 0, 0].max() < 1e-6 < free[0, 0, 0].max()
           and np.abs(kept - free)[4:11, 4:11, 4:11].max() < 1e-9 and np.diff(kept[np.arange(17), np.arange(17), np.arange(17)], axis=0).min() > 0)
@@ -1561,7 +1569,8 @@ def test_scene_match():
     a, b = match_shots(logc, fin, tf="SLog3", size=17), match_shots(np.clip(close * 1.5 - .4, 0, 1), wide, tf="SLog3", size=17)
     check("a finished clip that was called log is matched as what it is, and that is said", b.tf == "sRGB" and "Camera format" in b.info["notice"] and a.tf == "SLog3" and "notice" not in a.info)
     toned = (grey(wide) * [1, .95, .88]).astype(np.float32); k = apply_lut(close, match_shots(close, toned, size=33).lut)
-    check("a toned black-and-white reference counts as black and white, a dull colour one does not", float(np.ptp(k, axis=-1).max()) < .01 and sc._bw(toned[::30, ::30].reshape(-1, 3)) and not sc._bw((grey(wide) * .85 + wide * .15)[::30, ::30].reshape(-1, 3)))
+    check("a toned black-and-white reference counts as black and white, a dull colour one does not", float(np.ptp(k, axis=-1).max()) < .01 and sc._bw(toned[::30, ::30].reshape(-1, 3)) and not sc._bw((grey(wide) * .85 + wide * .15)[::30, ::30].reshape(-1, 3))
+          and not sc._bw((grey(wide) * (np.arange(1280) < 700)[:, None])[::30, ::30].reshape(-1, 3)))
     from colourmatik.match import look_lut
     dark = np.clip(room * .25, 0, 1).astype(np.float32); L = look_lut(dark, np.clip(room * .6 + .3, 0, 1).astype(np.float32)); s = L[np.arange(5), np.arange(5), np.arange(5)] * 255
     check("Overall look: the darkest shades stay close together", np.diff(s, axis=0).max() / (255 / 64) < 5.01, f"({s[:, 0].round(1)})")
