@@ -526,7 +526,7 @@ def _process(src_path: Path, ref_path: Path, mode: str, tf: str, frames: int,
         try:
             res = match_shots(src, ref, tf=tf, src_frames=_nf(src_path, src_n),
                               tgt_frames=_nf(ref_path, ref_n), progress=_report)
-            corresponded = res.corresponded
+            corresponded, tf = res.corresponded, res.tf          # (a finished clip called log is read as what it is)
         except Exception:
             # The vision model could not run on this machine: the 1.x engine
             # still gives an answer, and the log says why.

@@ -298,7 +298,7 @@ const _TRUST = { high: "Strong match", medium: "Good match", low: "Check this on
 function _openResult(j) {
   const info = j.info || {}, looks = (j.looks || []).map((l) => l.key);
   state.rid = j.rid; state.views = j.views || {}; state.look = j.method; state.looks = looks;
-  $("trust").textContent = _TRUST[info.confidence] || "";
+  $("trust").textContent = _untouched(info) ? (_already(info) ? "Already alike" : "Left as it was") : _TRUST[info.confidence] || "";
   $("trust").className = info.confidence || "";
   _show("looks", looks.indexOf("scene") >= 0 && looks.indexOf("grade") >= 0);
   _markLook(j.method);
@@ -307,10 +307,17 @@ function _openResult(j) {
   _tab("after");
   _reviewShow();
 }
+/* The engine leaves a clip alone when it already matches, and when the two shots
+ * share too little to be sure. "Matched" over an unchanged picture explains nothing. */
+const _untouched = (info) => info.kind === "scene" && typeof info.changed === "number" && info.changed < 0.7;
+const _already = (info) => info.alike === true && info.sure === 1;
 function _story(info) {
   if (!info || !info.kind) return "";
   if (info.notice) return info.notice;
   if (info.kind === "same frame") return "Both clips show the same frame, so it was matched pixel by pixel.";
+  if (_untouched(info)) return _already(info) ? "These shots already have the same colours, so almost nothing was changed."
+    : "These shots share too little to match them safely, so the clip was left almost as it was. Try Overall look, or another moment of either clip.";
+  if (info.sure < 1) return "The shots only agree on a part of the colours, so the match was held back. Another moment of either clip may give more.";
   if (info.alike === false) return "These shots have little in common, so this is a rough match. Overall look may suit them better.";
   return info.confidence === "low" ? "The shots differ a lot. Compare After with Reference and fine-tune it below."
                                    : "The same things in both shots now have the same colour.";
@@ -467,7 +474,7 @@ async function matchAll() {
     }
     const say = () => {
       const missed = clips.length - applied;
-      setStatus(applied ? "Matched " + applied + " of " + clips.length + " clips." : "Not matched.", (unsure ? unsure + " of them show something very different from the reference: check those. " : "") +
+      setStatus(applied ? "Matched " + applied + " of " + clips.length + " clips." : "Not matched.", (unsure ? unsure + " of them share little with the reference: check those. " : "") +
         (missed ? (applied ? missed + (missed > 1 ? " were" : " was") + " left as before: " : "") + (why || "the host did not accept the change") : ""), applied ? "done" : "error");
     };
     for (let k = 0; k < groups.length; k++) {

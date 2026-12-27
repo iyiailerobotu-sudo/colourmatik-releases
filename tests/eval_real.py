@@ -23,7 +23,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from colourmatik import io as cmio, colorspace as cs, transforms as tf_mod
-from colourmatik.match import match, _naturalness_probe, _naturalness
+from colourmatik.match import match, match_shots, _naturalness_probe, _naturalness
 from colourmatik.lut import build_lut, apply_lut, resample_lut, gamut_guard, steep_guard, lut_steepness
 from colourmatik.metrics import sliced_wasserstein
 
@@ -81,7 +81,7 @@ def run_pair(clips, si, ri, st, rt, mode, out_dir):
     name = f"{si:02d}_to_{ri:02d}_{mode}"
     print(f"\n=== {name}: {Path(clips[si]).name[:40]} -> {Path(clips[ri]).name[:40]}")
     t0 = time.time(); res = match(src, ref, corresponded=(mode == "same"), tf=TF); t_full = time.time() - t0
-    t0 = time.time(); resq = match(src, ref, corresponded=(mode == "same"), tf=TF, quick=True); t_quick = time.time() - t0
+    t0 = time.time(); ship = match_shots(src, ref, tf=TF); t_ship = time.time() - t0          # what the panel gives
     probe = _naturalness_probe(src, TF, res.alts.get("grade"))
 
     def describe(lut, extra):
@@ -90,7 +90,11 @@ def run_pair(clips, si, ri, st, rt, mode, out_dir):
         return out, [f"sw {_sw(out, ref):.2f} steep {lut_steepness(lut):.1f} clip+{m['clip_inc']*100:.1f}% twist {m['twist']:.0f} tone {m.get('tone', 0.0):.1f} nspread {m['nspread']:.1f}",
                      f"detail {m['detail']:.2f} smooth {m['smooth']:.2f} {extra}"]
     panels = [_panel(ref, "REFERENCE", [""]), _panel(src, "SOURCE", [f"src->ref sw {_sw(src, ref):.2f}"])]
-    rows = [("SHIPPED", res.lut, f"{res.method} {t_full:.1f}s"), ("DRAFT (quick)", resq.lut, f"{resq.method} {t_quick:.1f}s")]
+    i = ship.info
+    rows = [("SHIPPED", ship.lut, f"{i['kind']} {i['confidence']} like {i['likeness']} sure {i.get('sure')} changed {i.get('changed')} {t_ship:.1f}s"),
+            ("1.x ENGINE", res.lut, f"{res.method} {t_full:.1f}s")]
+    if "grade" in ship.alts:
+        rows.insert(1, ("OVERALL LOOK", ship.alts["grade"], ""))
     if mode != "same":
         for n, l in _candidates(src, ref).items():
             rows.append((n, l, f"score {res.scores.get(n, float('nan')):.2f}"))

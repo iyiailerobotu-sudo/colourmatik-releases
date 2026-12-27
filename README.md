@@ -20,7 +20,7 @@ saturation), so it cannot tear or blotch the picture.
 |---------------|--------------|
 | Show the same place from different angles or distances | **Objects**: a vision model (DINOv2) finds the same things in both shots, and ten colourist controls are solved so that they match. |
 | Are the very same frame (a clip and its graded copy) | Recognised automatically and matched pixel by pixel. |
-| Have little in common | A careful, rough match, and the panel says so. **Overall look** copies the mood of the reference instead. |
+| Have little in common | A careful, rough match, and the panel says so. When the engine cannot be sure at all, it leaves the clip as it is rather than spoil it. **Overall look** copies the mood of the reference instead. |
 
 Nobody has to choose a mode. After a match the panel shows After / Before / Reference, says how sure it
 is, and has sliders for strength, exposure, temperature, tint, contrast and saturation.
@@ -108,6 +108,13 @@ official PiPL build steps apply unmodified.
 3. Click **Match**. The `colourMatik` effect is added to the target clip. Fine-tune it with the sliders.
 
 **Match every clip on the timeline** does the same for all clips against one reference.
+
+**Log footage:** choose the camera's format under *Camera format*. The reference may be log too, or a finished picture.
+
+**Moving a project to another computer:** the effect on a clip holds only the number of its look. The looks
+themselves are the `slot_*.cube` files in `~/Library/Application Support/colourMatik` (Mac) or
+`%APPDATA%\colourMatik` (Windows). Copy them along with the project, before you match anything there
+(looks made on the other computer can have the same numbers), or match again.
 
 There's also a headless CLI: `./colourmatik-cli target.mp4 reference.mp4 -o match.cube`.
 

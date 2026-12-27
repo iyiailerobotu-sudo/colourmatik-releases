@@ -15,7 +15,7 @@ from . import transforms as tf_mod
 from .metrics import (delta_e00, sliced_wasserstein,
                       summarize, verdict)
 from .lut import (build_lut, apply_lut, apply_lut_points, resample_lut,
-                  gamut_guard, lut_steepness, steep_guard)
+                  gamut_guard, fill_guard, lut_steepness, steep_guard)
 from .skin import skin_probability, skin_mask
 
 
@@ -59,7 +59,7 @@ _SAME_PLACE = 0.55
 
 
 def look_lut(src_enc: np.ndarray, tgt_enc: np.ndarray, tf: str = "sRGB", size: int = 65,
-             src_frames: int = 1, tgt_frames: int = 1, seed: int = 0, sample: int = 200_000) -> np.ndarray:
+             src_frames: int = 1, tgt_frames: int = 1, seed: int = 0, sample: int = 200_000, ref_tf: str | None = None) -> np.ndarray:
     """The look transfer (transforms.fit_look) of one pair, as a guarded LUT."""
     rng = np.random.default_rng(seed)
     pick = lambda n: rng.choice(n, sample, replace=False) if n > sample else np.arange(n)
@@ -73,9 +73,18 @@ def look_lut(src_enc: np.ndarray, tgt_enc: np.ndarray, tf: str = "sRGB", size: i
         ft = mt.reshape(-1)[j] if mt is not None else None
     except Exception:
         fs = ft = None
-    f = tf_mod.fit_look(cs.decode(S[i], tf), cs.decode(T[j], tf), skin_src=skin_probability(S[i]), face_src=fs, face_tgt=ft)
+    f = tf_mod.fit_look(cs.decode(S[i], tf), cs.decode(T[j], ref_tf or tf), skin_src=skin_probability(S[i]), face_src=fs, face_tgt=ft)
     lut = build_lut(f, size=size, tf=tf)
-    return steep_guard(lut, lut)
+    lut = steep_guard(lut, lut)
+    if cs.is_display_tf(tf):
+        # Black lifted gently, but at once: next to black the eye's scale is so steep
+        # that a soft curve on it made 20 steps of each of the darkest, and shadows
+        # fell into blocks. No more than 5 steps for one.
+        ax = np.linspace(0.0, 1.0, size)
+        most = 5.0 * np.maximum(np.maximum(ax[:, None, None], ax[None, :, None]), ax[None, None, :])
+        d = lut - lut[0, 0, 0]
+        lut = lut[0, 0, 0] + d * np.minimum(1.0, most / np.maximum(d.max(-1), 1e-6))[..., None]
+    return np.clip(lut, 0.0, 1.0)
 
 
 def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", size: int = 65,
@@ -95,6 +104,14 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
     src_enc = np.nan_to_num(np.clip(np.asarray(src_enc, dtype=np.float32), 0.0, 1.0), copy=False)
     tgt_enc = np.nan_to_num(np.clip(np.asarray(tgt_enc, dtype=np.float32), 0.0, 1.0), copy=False)
 
+    # One "Camera format" is chosen for both clips. A log clip is often matched to a
+    # finished one, and a clip can be finished although the format still says log.
+    said, ref_tf = tf, tf
+    if scene.looks_finished(src_enc, tf):
+        tf = "sRGB"
+    if scene.looks_finished(tgt_enc, said):
+        ref_tf = "sRGB"
+
     def frames(a, n):
         h = a.shape[0] // max(1, n)
         L = [a[k * h:(k + 1) * h] for k in range(n)] if n > 1 and h >= 16 else [a]
@@ -104,14 +121,16 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
     if len(S) == len(T) == 1 and scene.registered(S[0], T[0]) >= _SAME_FRAME:
         p(0.20, "Same frame: matching pixel by pixel")
         res = match(src_enc, tgt_enc, corresponded=True, tf=tf, size=size, seed=seed)
-        res.info = {"kind": "same frame", "confidence": "high", "likeness": 1.0, "expected": 0.5}
+        res.info = {"kind": "same frame", "confidence": "high", "likeness": 1.0, "expected": 0.5, "changed": 9.0}
         return res
     p(0.15, "Finding the same things in both shots")
     with ThreadPoolExecutor(1) as ex:                   # the second look is made meanwhile
-        look = ex.submit(look_lut, src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed)
-        sol = scene.solve([scene.to_display(f, tf) for f in S], [scene.to_display(f, tf) for f in T])
+        look = ex.submit(look_lut, src_enc, tgt_enc, tf, size, src_frames, tgt_frames, seed, ref_tf=ref_tf)
+        sol = scene.solve([scene.to_display(f, tf) for f in S], [scene.to_display(f, ref_tf) for f in T])
         p(0.70, "Building the grade")
-        luts = {"scene": scene.controls_lut(sol["controls"], tf, size), "grade": look.result()}
+        ramp = lambda v, a, b: float(np.clip((v - a) / (b - a), 0, 1))
+        ends = {"white": ramp((src_enc.min(-1) >= 254 / 255).mean(), .002, .01), "black": ramp((src_enc.max(-1) <= 1 / 255).mean(), .3, .5)} if cs.is_display_tf(tf) else {}
+        luts = {"scene": scene.controls_lut(sol["controls"], tf, size, **ends), "grade": look.result()}
     like, exp = sol["likeness"], sol["expected"]
     best = "scene"
     conf = scene.confidence(sol) if like >= _SAME_PLACE else "low"
@@ -123,10 +142,18 @@ def match_shots(src_enc: np.ndarray, tgt_enc: np.ndarray, *, tf: str = "sRGB", s
     px = src_enc.reshape(-1, 3)
     px = px[np.random.default_rng(seed).integers(0, len(px), 30000)]
     res.sample_src_lin = cs.decode(px, tf).astype(np.float32)
-    res.sample_tgt_lin = cs.decode(apply_lut(px[None], res.lut)[0], tf).astype(np.float32)
+    out = apply_lut(px[None], res.lut)[0]
+    res.sample_tgt_lin = cs.decode(out, tf).astype(np.float32)
+    # What the person sees change, on a screen: "Matched" over an unchanged picture is no answer.
+    changed = float(np.linalg.norm(scene.oklab(scene.to_display(out, tf)) - scene.oklab(scene.to_display(px, tf)), axis=1).mean() * 100)
     res.info = {"kind": best, "confidence": conf, "likeness": round(like, 3), "expected": round(exp, 2),
                 "apart": round(sol["apart"], 2), "alike": like >= _SAME_PLACE,
+                "sure": round(sol["sure"], 2), "changed": round(changed, 2),
                 "controls": {k: round(float(v), 3) for k, v in zip(scene.CONTROLS, sol["controls"])}}
+    if tf != said:
+        res.info["notice"] = "This clip is not camera log, so it was matched as Standard. Set Camera format to Standard for clips like it."
+    elif ref_tf != said:
+        res.notes.append(f"the reference is a finished picture, not {said}: read as such")
     res.notes.append(f"{best}: the shots are {like:.2f} alike, expected error {exp:.1f}")
     return res
 
@@ -312,6 +339,8 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
         for name in list(luts):
             if name == "grade":
                 luts[name] = steep_guard(luts[name], luts[name])
+            elif corresponded:
+                luts[name] = fill_guard(luts[name], Sf_enc, safe)
             else:
                 luts[name] = steep_guard(gamut_guard(luts[name], Sf_enc, safe), safe)
 
@@ -324,10 +353,12 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
         metric = "Oklab dE (x100)"
         sidx = (rng.choice(S_enc.shape[0], _SCORE_N, replace=False)
                 if S_enc.shape[0] > _SCORE_N else np.arange(S_enc.shape[0]))
-        S_sc, T_sc = S_enc[sidx], T_enc[sidx]
-        tgt_ok = cs.encoded_to_oklab(T_sc, tf) * 100.0
+        # Nobody tells 1/255 from 4/255, but Oklab puts ten points between them: on
+        # a subject on black that alone chose the look. All of it counts as black.
+        S_sc, T_sc, seen = S_enc[sidx], T_enc[sidx], (lambda e: np.maximum(e, 5 / 255)) if cs.is_display_tf(tf) else (lambda e: e)
+        tgt_ok = cs.encoded_to_oklab(seen(T_sc), tf) * 100.0
         for name, lut in luts.items():
-            out_ok = cs.encoded_to_oklab(apply_lut_points(lut, S_sc), tf) * 100.0
+            out_ok = cs.encoded_to_oklab(seen(apply_lut_points(lut, S_sc)), tf) * 100.0
             scores[name] = float(np.mean(np.linalg.norm(out_ok - tgt_ok, axis=-1)))
     else:
         metric = "sliced-Wasserstein (Oklab)"
@@ -355,13 +386,15 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
     for name in scores:
         pen = 1.0 + 0.15 * max(0.0, lut_steepness(luts[name]) - 4.0)
         m = _naturalness(nat, luts[name], tf)
-        pen *= 1.0 + 0.8 * max(0.0, m["detail"] - 1.5)
-        pen *= 1.0 + 4.0 * max(0.0, m["clip_inc"] - 0.01)
-        if not corresponded:      # aligned frames ARE the evidence for a hue change
-            pen *= 1.0 + 0.05 * max(0.0, m["twist"] - 20.0)
-        pen *= 1.0 + 0.5 * max(0.0, m["nspread"] - 2.0)
-        pen *= 1.0 + 0.3 * max(0.0, m["uneven"] - 3.5)
         pen *= 1.0 + 4.0 * max(0.0, m["smooth"] - 1.8)
+        if corresponded:          # aligned frames ARE the evidence for contrast, clipping and hue changes
+            pen = min(pen, 2.0)
+        else:
+            pen *= 1.0 + 0.8 * max(0.0, m["detail"] - 1.5)
+            pen *= 1.0 + 4.0 * max(0.0, m["clip_inc"] - 0.01)
+            pen *= 1.0 + 0.05 * max(0.0, m["twist"] - 20.0)
+            pen *= 1.0 + 0.5 * max(0.0, m["nspread"] - 2.0)
+            pen *= 1.0 + 0.3 * max(0.0, m["uneven"] - 3.5)
         penalties[name] = (pen, m)
         scores[name] = float(scores[name]) * pen
     # Hard limits. An exact-transport map is BUILT to minimise the distribution
@@ -369,11 +402,10 @@ def match(src_enc: np.ndarray, tgt_enc: np.ndarray, *, corresponded: bool = True
     # wrecking the picture — no proportional penalty is safe against that. Past
     # these limits the damage is unmistakable to any viewer, so such a candidate
     # is out of the running whenever a clean one exists.
-    twist_max = 1e9 if corresponded else 30.0
-    clean = [n for n in scores
-             if penalties[n][1]["twist"] <= twist_max and penalties[n][1]["detail"] <= 3.0
+    clean = [n for n in scores if corresponded or (
+             penalties[n][1]["twist"] <= 30.0 and penalties[n][1]["detail"] <= 3.0
              and penalties[n][1]["clip_inc"] <= 0.15 and penalties[n][1]["nspread"] <= 4.0
-             and penalties[n][1]["uneven"] <= 8.0]
+             and penalties[n][1]["uneven"] <= 8.0)]
     if clean:
         ranked = clean
         best = min(ranked, key=scores.get)

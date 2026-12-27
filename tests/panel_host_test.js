@@ -166,6 +166,13 @@ const T = {
     check("an engine started after the panel gave up is noticed: header, picture, saved looks, updates", /engine is off/i.test(off) && none === "No preview for this clip" && p.el("engine-state").textContent === "Ready" &&
       p.el("refImg").src === "data:x" && p.calls("/library_list").length > 0 && p.calls("/update_check").length === 1, [off, none, p.el("engine-state").textContent, p.log.map((l) => l[0])]);
   },
+  async stories() {
+    const say = async (info) => { const p = premiere({ pr: { timeline: [clip({ path: "/a.mov" })] }, engine: { handle: (path) => path === "/match_paths" && { ok: true, rid: "r", slot: 1, method: "scene", looks: [], views: {}, info } } });
+      await wait(60); return [p.run("_story(" + JSON.stringify(info) + ")"), p.run("_untouched(" + JSON.stringify(info) + ")")]; };
+    const a = await say({ kind: "scene", alike: true, sure: 1, changed: 0.2, confidence: "high" }), b = await say({ kind: "scene", alike: true, sure: 0, changed: 0.01, confidence: "low" }),
+      c = await say({ kind: "scene", alike: true, sure: 1, changed: 8, confidence: "medium" }), d = await say({ kind: "scene", alike: true, sure: 0.5, changed: 5, confidence: "low" }), e = await say({ kind: "scene", alike: true, confidence: "high" });
+    check("an unchanged picture is explained: already alike, or too different", /already have the same/.test(a[0]) && /left almost as it was/.test(b[0]) && a[1] && b[1] && !c[1] && /now have the same colour/.test(c[0]) && /held back/.test(d[0]) && /now have/.test(e[0]), [a, b, c, d, e]);
+  },
   async messages() {
     const p = premiere({ pr: { timeline: [clip({ path: "/a.mov" })] }, engine: { home: "/Users/x/", handle: (path) => path === "/frame" && { ok: false, error: "'a.mov' was not found. Is its drive connected?" } } });
     await wait(80); const calm = p.status(); await p.click("srcBtn"); await wait(30);

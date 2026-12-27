@@ -47,6 +47,40 @@ def gamut_guard(lut: np.ndarray, samples_enc: np.ndarray,
     return w * lut + (1.0 - w) * fallback
 
 
+def fill_guard(lut: np.ndarray, samples_enc: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+    """gamut_guard for frames that lie on top of each other. There the pixels are
+    the evidence, so every colour the clip has keeps exactly what was measured,
+    and what is around it carries on from there: `fallback` plus the difference at
+    the nearest known colours. (Blended straight into the fallback, a subject on
+    black - a few colours in an empty cube - got a cliff all around it, and
+    smoothing that cliff away crushed the subject.)"""
+    from scipy.ndimage import maximum_filter, uniform_filter
+    n = lut.shape[0]
+    i = np.clip(np.rint(np.asarray(samples_enc, dtype=np.float64).reshape(-1, 3) * (n - 1)).astype(int), 0, n - 1)
+    used = np.zeros((n, n, n), np.float32)
+    used[i[:, 0], i[:, 1], i[:, 2]] = 1.0
+    w = maximum_filter(used, 3)                         # the corners a colour is read from
+    N = 32 * -(-n // 32)
+    V = np.zeros((N, N, N, 4), np.float32)
+    V[:n, :n, :n, :3] = (lut - fallback) * w[..., None]
+    V[:n, :n, :n, 3] = w
+    levels = [V]
+    while levels[-1].shape[0] > 3:                      # ever coarser averages of what is known ...
+        a = levels[-1]
+        m = a.shape[0] // 2
+        levels.append(a.reshape(m, 2, m, 2, m, 2, 4).mean((1, 3, 5)))
+    top = levels[-1]
+    out = top[..., :3] / np.maximum(top[..., 3:], 1e-6)
+    whole = top[..., 3] > 0
+    if not whole.all():
+        out[~whole] = top[whole][:, :3].sum(0) / max(float(top[whole][:, 3].sum()), 1e-6)
+    for k, a in enumerate(levels[-2::-1]):              # ... and back: each gap from the finest average that reaches it
+        up = uniform_filter(out.repeat(2, 0).repeat(2, 1).repeat(2, 2), size=(3, 3, 3, 1), mode="nearest")
+        t = np.clip(a[..., 3:] * (1.0 if k == len(levels) - 2 else 8.0), 0.0, 1.0)
+        out = t * a[..., :3] / np.maximum(a[..., 3:], 1e-6) + (1.0 - t) * up
+    return np.clip(fallback + out[:n, :n, :n], 0.0, 1.0)
+
+
 # ---------------------------------------------------------------- strength axes
 # The panel's WB / Tone / Colour sliders. The FINAL winning LUT (whatever
 # candidate produced it) is factored as  winner ≈ Residual ∘ Tone ∘ WB :
@@ -187,17 +221,21 @@ def steep_guard(lut: np.ndarray, fallback: np.ndarray, cap: float = 6.0) -> np.n
     smooth capped-MKL as a last resort."""
     from scipy.ndimage import gaussian_filter
     out = lut
+    # What the LUT changes is smoothed, not the LUT: averaged with its neighbours,
+    # which are all brighter, pure black was lifted by every round.
+    ax = np.linspace(0.0, 1.0, lut.shape[0])
+    same = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), axis=-1)
     for _ in range(4):
         if lut_steepness(out) <= cap:
-            return out
-        out = np.stack([gaussian_filter(out[..., c], sigma=1.0, mode="nearest")
-                        for c in range(3)], axis=-1)
+            return np.clip(out, 0.0, 1.0)
+        out = same + np.stack([gaussian_filter(out[..., c] - same[..., c], sigma=1.0, mode="nearest")
+                               for c in range(3)], axis=-1)
     sa = lut_steepness(out)
     if sa > cap * 1.5:
         sb = lut_steepness(fallback)
         t = float(np.clip((cap - sb) / max(sa - sb, 1e-9), 0.0, 1.0))
         out = t * out + (1.0 - t) * fallback
-    return out
+    return np.clip(out, 0.0, 1.0)
 
 
 def soft_gamut(lin: np.ndarray) -> np.ndarray:

@@ -1536,6 +1536,35 @@ def test_scene_match():
     for tf in ("SLog3", "LogC4"):
         I = sc.controls_lut(np.zeros(10), tf, 17); ax = np.linspace(0, 1, 17)
         check(f"{tf}: doing nothing changes nothing", np.abs(I - np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1)).max() < 1e-3)
+    # what a second pair of eyes found in 2.0.1 (27 Dec 2026)
+    real_run, real_fit = sc._run, sc._fit
+    try:        # two answers that contradict each other: neither may be used, nor their mean
+        sc._run = lambda *a: (np.array([0, 0, 0, 3., 0, 0, 1., 0, 0, -3.]), 1.0, .7, .7); sc._fit = lambda *a: np.array([1.5, 3., 1., 0, 0, 0, -1., 0, 0, 1.])
+        q = match_shots(close, room[150:560, 200:930], size=17)
+    finally:
+        sc._run, sc._fit = real_run, real_fit
+    check("two answers that contradict each other: the clip is left alone, and the panel is told", q.info["sure"] == 0 and q.info["changed"] < .1 and q.info["confidence"] == "low",
+          f"({q.info['apart']} apart, sure {q.info['sure']})")
+    u = np.array([-2., 0, 0, 1., 0, 0, .5, 0, 0, 0]); free, kept = sc.controls_lut(u, size=17), sc.controls_lut(u, size=17, white=1., black=1.)
+    check("a blown-out sky goes half the way, the black of a cut-out stays black", kept[-1, -1, -1].min() > .5 * (1 + free[-1, -1, -1].max()) - .01 and kept[0, 0, 0].max() < 1e-6 < free[0, 0, 0].max()
+          and np.abs(kept - free)[4:11, 4:11, 4:11].max() < 1e-9 and np.diff(kept[np.arange(17), np.arange(17), np.arange(17)], axis=0).min() > 0)
+    yy, xx = np.mgrid[:720, :1280]; cut = room * ((((yy / 720 - .5) / .3) ** 2 + ((xx / 1280 - .5) / .25) ** 2) < 1)[..., None].astype(np.float32)
+    for name in ("a stop darker", "flat"):
+        t = (np.round(np.clip(grades[name](cut.astype(np.float64)), 0, 1) * 255) / 255).astype(np.float32); r = match_shots(t, cut); o = apply_lut(t, r.lut)
+        check(f"a subject on black and its graded copy ({name}): exact, not crushed", r.info["kind"] == "same frame" and np.abs(o - cut).mean() * 255 < 3, f"({np.abs(o - cut).mean() * 255:.2f} of 255 off, {r.method})")
+    from colourmatik import colorspace as cs
+    ramp = np.linspace(.05, .95, 400); g = lambda x, top: sc.apply_trims(x, {"exposure": 50}, top)
+    up = sc._through(np.repeat(ramp[:, None], 3, 1), g, "SLog3")[:, 0]
+    check("log: half a stop is half a stop, also in the sun (no cliff below white)", np.abs((up - ramp)[ramp > .5] - .0385).max() < .004 and np.diff(up).max() / np.diff(ramp).max() < 1.6, f"({(up - ramp)[[200, 300, 399]].round(3)})")
+    logc = cs.encode(dec(np.clip(close, 0, 1).astype(np.float64)), "SLog3").astype(np.float32); fin = np.clip(wide * 1.5 - .4, 0, 1)
+    check("a finished picture is told from log footage", sc.looks_finished(fin, "SLog3") and not sc.looks_finished(logc, "SLog3") and not sc.looks_finished(np.clip((logc * 1023 - 64) / 876, 0, 1), "SLog3") and not sc.looks_finished(fin, "sRGB"))
+    a, b = match_shots(logc, fin, tf="SLog3", size=17), match_shots(np.clip(close * 1.5 - .4, 0, 1), wide, tf="SLog3", size=17)
+    check("a finished clip that was called log is matched as what it is, and that is said", b.tf == "sRGB" and "Camera format" in b.info["notice"] and a.tf == "SLog3" and "notice" not in a.info)
+    toned = (grey(wide) * [1, .95, .88]).astype(np.float32); k = apply_lut(close, match_shots(close, toned, size=33).lut)
+    check("a toned black-and-white reference counts as black and white, a dull colour one does not", float(np.ptp(k, axis=-1).max()) < .01 and sc._bw(toned[::30, ::30].reshape(-1, 3)) and not sc._bw((grey(wide) * .85 + wide * .15)[::30, ::30].reshape(-1, 3)))
+    from colourmatik.match import look_lut
+    dark = np.clip(room * .25, 0, 1).astype(np.float32); L = look_lut(dark, np.clip(room * .6 + .3, 0, 1).astype(np.float32)); s = L[np.arange(5), np.arange(5), np.arange(5)] * 255
+    check("Overall look: the darkest shades stay close together", np.diff(s, axis=0).max() / (255 / 64) < 5.01, f"({s[:, 0].round(1)})")
     a = np.random.default_rng(0).random((500, 3))
     ups = {k: sc.apply_trims(a * .6 + .1, {k: 50}) for k in sc.TRIMS}; base = a * .6 + .1; Y = lambda x: (x @ [.2126, .7152, .0722]).mean()
     check("corrections do what their names say", Y(ups["exposure"]) > Y(base) and (ups["temperature"] - base)[:, 0].mean() > 0 > (ups["temperature"] - base)[:, 2].mean()

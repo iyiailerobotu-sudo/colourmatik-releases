@@ -72,7 +72,7 @@ def apply_controls(u: np.ndarray, x: np.ndarray, top: float = 1.25) -> np.ndarra
     gain = np.exp([e + a, e + b, e - a - b])
     lift = np.array([l0 + la, l0 + lb, l0 - la - lb])
     gam = np.exp([g0 + ga, g0 + gb, g0 - ga - gb])
-    y = np.maximum(x * gain + lift * (1.0 - x), 1e-4) ** gam
+    y = np.maximum(x * gain + lift * (1.0 - x), 1e-4 if top <= 1.25 else 1e-7) ** gam
     luma = (y @ _LUMA)[..., None]
     return np.clip(luma + (y - luma) * np.exp(s), 0.0, top)
 
@@ -297,8 +297,9 @@ def solve(target, reference) -> dict:
 
     controls: the ten numbers; expected: the mean error (Oklab x100) the network
     expects to leave; likeness: 0..1, how much of the two frames shows the same
-    things; apart: how far the network and the direct fit disagree; move: how
-    large the correction was before small ones are faded (all Oklab x100)."""
+    things; apart: how far the network and the direct fit disagree; sure: 0..1,
+    how much of the correction is made because of that; move: how large it was
+    before that and before small ones are faded (all Oklab x100)."""
     target = target if isinstance(target, list) else [target]
     reference = reference if isinstance(reference, list) else [reference]
     if min(f.shape[0] * f.shape[1] for f in target + reference) < 64:
@@ -322,21 +323,39 @@ def solve(target, reference) -> dict:
         apart = float(np.linalg.norm(oklab(apply_controls(u, tgt["c"])) - oklab(apply_controls(v, tgt["c"])), axis=1).mean() * 100)
         u = u + trust * (v - u) / 2
         u = u + trust * (_colourful(u, X, Y, w) - u)
-    chroma = lambda c: float(np.sqrt((oklab(c)[:, 1:] ** 2).sum(1)).mean() * 100)
-    if like >= 0.55 and chroma(ref["c"]) < 0.15 < chroma(tgt["c"]):     # a black-and-white reference asks for black and white
-        u = np.array([u[0], 0, 0, u[3], 0, 0, u[6], 0, 0, -8.0 / UNIT[9]])
+    # Two answers that contradict each other: the mean of a dark blue and a flat
+    # orange kitchen is brown fog. Then at least one is wrong, nobody knows which,
+    # and the clip is left as it is. (Of 199 pairs of similar photos 33 came out
+    # with grey whites; 6 with this. The film exam did not lose anything.)
+    sure = float(np.clip((10.0 - apart) / 5.0, 0, 1))
+    if _bw(ref["c"]) and not _bw(tgt["c"]):             # a black-and-white reference asks for black and white
+        u, sure = np.array([u[0], 0, 0, u[3], 0, 0, u[6], 0, 0, 0]) * sure, 1.0
+        u[9] = -8.0 / UNIT[9]
     # A correction no larger than the method's own error is as likely to hurt as
     # to help: it fades out, so shots that already match are left alone.
     # Differences in colour count twice, as they do for the eye.
     move = float(np.linalg.norm((oklab(apply_controls(u, tgt["c"])) - oklab(tgt["c"])) * [1, 2, 2], axis=1).mean() * 100)
-    u = u * move ** 4 / (move ** 4 + _NOISE ** 4)
-    return {"controls": u, "expected": exp, "apart": apart, "move": move, "likeness": like}
+    u = u * sure * move ** 4 / (move ** 4 + _NOISE ** 4)
+    return {"controls": u, "expected": exp, "apart": apart, "move": move, "likeness": like, "sure": sure}
+
+
+def _bw(c: np.ndarray) -> bool:
+    """A black-and-white picture, toned or not: its colour, if any, only follows
+    its brightness."""
+    lab = oklab(c) * 100
+    if np.hypot(lab[:, 1], lab[:, 2]).mean() > 6:
+        return False
+    L = (lab[:, 0] - lab[:, 0].mean()) / 50
+    A = np.stack([np.ones_like(L), L, L * L], 1)
+    left = lab[:, 1:] - A @ np.linalg.lstsq(A, lab[:, 1:], rcond=None)[0]
+    return float(np.sqrt((left ** 2).sum(1).mean())) < 0.2
 
 
 def confidence(sol: dict) -> str:
-    """What the user is told about a solve(): high, medium or low."""
+    """What the user is told about a solve(): high, medium or low. (On film: below
+    2 it leaves an error of 1.0 on average, above it 1.9.)"""
     doubt = sol["expected"] + 0.5 * sol["apart"]
-    return "high" if doubt < 2.6 else "medium" if doubt < 4.5 else "low"
+    return "low" if doubt >= 4.5 or sol["sure"] < 1 else "high" if doubt < 2.0 else "medium"
 
 
 # --------------------------------------------- is it the very same picture?
@@ -369,6 +388,7 @@ def registered(a: np.ndarray, b: np.ndarray) -> float:
 
 # ------------------------------------------- log footage, seen as a picture
 _KNEE = 0.72
+_KNEE_LIN = ((_KNEE + 0.055) / 1.055) ** 2.4
 
 
 def to_display(enc: np.ndarray, tf: str) -> np.ndarray:
@@ -382,32 +402,66 @@ def to_display(enc: np.ndarray, tf: str) -> np.ndarray:
     return np.where(v > _KNEE, _KNEE + (1 - _KNEE) * (1 - np.exp(-(v - _KNEE) / (1 - _KNEE))), v)
 
 
-def from_display(disp: np.ndarray, tf: str) -> np.ndarray:
+def looks_finished(enc: np.ndarray, tf: str) -> bool:
+    """A picture whose clip was called camera log and that cannot be. People match
+    a log clip to a finished one, and there is one "Camera format" for both. Only
+    what no log camera writes counts: real black (their black is grey, also when
+    the file's video range has been stretched: S-Log3 then has it at 3.5%), pure
+    white (their sensor is full before that) and strong colours. A finished clip
+    with none of these can not be told, and is read as the format says."""
+    import cv2
     from . import colorspace as cs
     if cs.is_display_tf(tf):
-        return np.clip(disp, 0.0, 1.0)
-    v = np.clip(disp, 0.0, 0.99999)
-    v = np.where(v > _KNEE, _KNEE - (1 - _KNEE) * np.log(np.maximum(1 - (v - _KNEE) / (1 - _KNEE), 1e-5)), v)
-    lin = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
-    return np.clip(np.nan_to_num(cs.encode(lin, tf)), 0.0, 1.0)
+        return False
+    e = np.ascontiguousarray(enc, dtype=np.float32)
+    h, w = e.shape[:2]
+    k = max(1, min(h, w) // 180)
+    e = cv2.resize(e, (max(1, w // k), max(1, h // k)), interpolation=cv2.INTER_AREA)       # noise is no black
+    black = (float(cs.encode(np.zeros(1), tf)[0]) * 1023 - 64) / 876
+    lo, hi = e.min(-1), e.max(-1)
+    return bool(max((hi < 0.6 * black).mean(), (lo > 0.985).mean(), (hi - lo > 0.65).mean()) > 0.01)
 
 
-def controls_lut(u: np.ndarray, tf: str = "sRGB", size: int = 65, trims: dict | None = None) -> np.ndarray:
+def keep_ends(x: np.ndarray, y: np.ndarray, white: float, black: float) -> np.ndarray:
+    """`y`, the grade of `x`, with less of it at the very ends (0..1 each). A sky
+    that is blown out holds nothing to reveal: pulled down with the rest it became
+    a flat grey slab, so pure white goes half the way. And the black around a
+    subject or an effect on black is no shadow: it stays black."""
+    if white > 0:
+        m = np.clip((x.min(-1, keepdims=True) - 0.8) / 0.2, 0, 1)
+        y = y + 0.5 * white * m * m * (3 - 2 * m) * np.maximum(1 - y, 0)
+    if black > 0:
+        m = np.clip(1 - x.max(-1, keepdims=True) / 0.1, 0, 1)
+        y = y * (1 - black * m * m * (3 - 2 * m))
+    return y
+
+
+def controls_lut(u: np.ndarray, tf: str = "sRGB", size: int = 65, trims: dict | None = None, white: float = 0.0, black: float = 0.0) -> np.ndarray:
     """The controls (and the user's own trims) as a size^3 LUT [r, g, b]."""
     ax = np.linspace(0.0, 1.0, size)
     grid = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).reshape(-1, 3)
-    return _through(grid, lambda x: apply_trims(apply_controls(u, x), trims), tf).reshape(size, size, size, 3)
+    return _through(grid, lambda x, top: apply_trims(keep_ends(x, apply_controls(u, x, max(top, 1.25)), white, black), trims, top), tf).reshape(size, size, size, 3)
 
 
 def _through(enc: np.ndarray, f, tf: str) -> np.ndarray:
-    """f, which works on pictures, applied to frames in any camera format. What
-    the round trip itself loses (codes below black, the last stop of a log
-    curve) is given back, so doing nothing changes nothing."""
+    """f(colours, the most it may return), which works on pictures, applied to frames in any camera format. What
+    the round trip itself loses (codes below black) is given back, so doing
+    nothing changes nothing."""
     from . import colorspace as cs
     if cs.is_display_tf(tf):
-        return np.clip(f(enc), 0.0, 1.0)
-    seen = to_display(enc, tf)
-    return np.clip(from_display(f(seen), tf) + (enc - from_display(seen, tf)), 0.0, 1.0)
+        return np.clip(f(enc, 1.0), 0.0, 1.0)
+    # A log curve holds light far above what a screen shows. Those colours are
+    # looked up at the brightest a screen shows well and carried on in proportion,
+    # so a stop is a stop up there too. (Squeezed below white and back, as until
+    # 2.0.1, the last hundredth of white was two stops wide: brighten a sunset and
+    # the channels jumped over that cliff one by one, in red and yellow rings.)
+    enc = np.asarray(enc, dtype=np.float64)
+    lin = np.maximum(np.nan_to_num(cs.decode(enc, tf)), 0.0)
+    k = np.minimum(1.0, _KNEE_LIN / np.maximum(lin.max(-1, keepdims=True), 1e-9))
+    x = lin * k
+    y = np.maximum(f(np.where(x <= 0.0031308, x * 12.92, 1.055 * np.maximum(x, 1e-9) ** (1 / 2.4) - 0.055), 4.0), 0.0)
+    y = np.where(y <= 0.04045, y / 12.92, ((y + 0.055) / 1.055) ** 2.4) / k
+    return np.clip(np.nan_to_num(cs.encode(y, tf) + (enc - cs.encode(lin, tf))), 0.0, 1.0)
 
 
 TRIMS = ("exposure", "temperature", "tint", "contrast", "saturation")
@@ -417,14 +471,14 @@ def trim_lut(lut: np.ndarray, trims: dict | None, tf: str = "sRGB") -> np.ndarra
     """The user's trims on top of any look."""
     if not any((trims or {}).get(k) for k in TRIMS):
         return lut
-    return _through(np.asarray(lut, dtype=np.float64), lambda x: apply_trims(x, trims), tf)
+    return _through(np.asarray(lut, dtype=np.float64), lambda x, top: apply_trims(x, trims, top), tf)
 
 
-def apply_trims(x: np.ndarray, trims: dict | None) -> np.ndarray:
+def apply_trims(x: np.ndarray, trims: dict | None, top: float = 1.0) -> np.ndarray:
     t = {k: float(np.clip((trims or {}).get(k) or 0.0, -100, 100)) / 100.0 for k in TRIMS}
-    x = np.clip(x, 0.0, 1.25)
     if not any(t.values()):
-        return np.clip(x, 0.0, 1.0)
+        return np.clip(x, 0.0, top)
+    x = np.clip(x, 0.0, max(top, 1.25))
     # exposure +-1 stop, warm-cool / green-magenta in linear light, contrast about middle grey
     lin = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
     lin = lin * np.exp2(t["exposure"]) * np.exp([0.30 * t["temperature"] + 0.08 * t["tint"], -0.16 * t["tint"], -0.30 * t["temperature"] + 0.08 * t["tint"]])
@@ -433,4 +487,4 @@ def apply_trims(x: np.ndarray, trims: dict | None) -> np.ndarray:
         k = np.exp(0.5 * t["contrast"])
         y = np.where(y < 0.4, 0.4 * (np.maximum(y, 0) / 0.4) ** k, 1 - 0.6 * (np.maximum(1 - y, 0) / 0.6) ** k)
     luma = (y @ _LUMA)[..., None]
-    return np.clip(luma + (y - luma) * (1.0 + t["saturation"]), 0.0, 1.0)
+    return np.clip(luma + (y - luma) * (1.0 + t["saturation"]), 0.0, top)
