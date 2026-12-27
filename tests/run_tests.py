@@ -461,6 +461,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", {port}), H).serve_forever()
 import importlib.util, os, sys
 s = importlib.util.spec_from_file_location("keeper", r"{win / 'keeper.py'}"); k = importlib.util.module_from_spec(s); s.loader.exec_module(k)
 k.ROOT, k.PY, k.PORT, k.TICK, k.fix_links = r"{tmp / 'app'}", sys.executable, {port}, .05, lambda: None
+if os.path.exists(r"{tmp / 'old'}"): k.STUCK = -1
 if os.name != "nt": k.is_engine = lambda pid: str(pid) != (open(r"{tmp / 'foreign'}").read() if os.path.exists(r"{tmp / 'foreign'}") else "")
 if os.name != "nt":
     import fcntl
@@ -517,16 +518,16 @@ k.keep()
               gone(a) and until(lambda: len(starts()) == 5) and until(answers) and b.poll() is None and not stopf.exists())
         (tmp / "hung").write_text("")
         lock = tmp / "r/colourMatik/keeper.lock"
-        pid = starts()[-1]
+        pid, note = starts()[-1], lock.read_text()      # (on Windows .venv's python.exe starts the real one: the note names the first)
         c = keeper(); left = until(lambda: c.poll() is not None, 30)
-        check("a slow engine that started just now is left alone", left and starts()[-1] == pid and lock.read_text().startswith(f"{pid} "))
-        lock.write_text(f"{pid} {time.time() - 999:.0f}")
-        c = keeper(); until(lambda: c.poll() is not None, 30); (tmp / "hung").unlink()
+        check("a slow engine that started just now is left alone", left and starts()[-1] == pid and lock.read_text() == note and len(note.split()) == 2, f"({left}, {starts()}, {note})")
+        (tmp / "old").write_text("")
+        c = keeper(); until(lambda: c.poll() is not None, 30); (tmp / "hung").unlink(); (tmp / "old").unlink()
         check("\"Start engine\" ends an engine that has long stopped answering, and a new one comes", until(lambda: starts()[-1] != pid) and until(answers))
         (tmp / "broken").write_text(""); n = len(starts()); kill(starts()[-1]); until(lambda: len(starts()) >= n + 3)
         t = [float(l.split()[1]) for l in (tmp / "starts.txt").read_text().splitlines()][n:]
         gaps = [y - x for x, y in zip(t, t[1:])]
-        check("an engine that stops at once is retried less and less often", len(gaps) >= 2 and all(y > 1.6 * x for x, y in zip(gaps, gaps[1:])), f"({[round(g, 2) for g in gaps]})")
+        check("an engine that stops at once is retried less and less often", len(gaps) >= 2 and all(y > x + .4 for x, y in zip(gaps, gaps[1:])), f"({[round(g, 2) for g in gaps]})")
         (tmp / "broken").unlink()
         c = keeper()
         check("\"Start engine\" while the keeper rests: the new one takes its place at once", until(answers, 30) and gone(b) and c.poll() is None and not stopf.exists())

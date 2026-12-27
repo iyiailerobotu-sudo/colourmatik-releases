@@ -1,5 +1,5 @@
 {
   "version": "2.0.2",
   "url": "https://releases.catheadai.com/colourmatik/colourMatik-windows-setup.exe",
-  "notes": "colourMatik 2.0.2 - Colour: when two shots share too little to be sure, the clip is left as it is and the panel says so, instead of a grey, foggy result; log footage keeps its highlights; blown skies and subjects on black stay clean. The right frame is read at every speed, trim and frame rate, and every clip on the timeline is matched. Windows: the engine starts without VBScript, which Windows is about to remove, and comes back by itself when it is stuck. Mac: installing and updating finish properly on every Mac. When a clip cannot be read, the panel says why."
+  "notes": "colourMatik 2.0.2 - Colour: when two shots share too little to be sure, the clip is left as it is and the panel says so, instead of a grey, foggy result; log footage keeps its highlights, and comes out finished when the reference is a finished picture; blown skies and subjects on black stay clean. The right frame is read at every speed, trim and frame rate, and every clip on the timeline is matched. Windows: the engine starts without VBScript, which Windows is about to remove, and comes back by itself when it is stuck. Mac: installing and updating finish properly on every Mac. When a clip cannot be read, the panel says why."
 }

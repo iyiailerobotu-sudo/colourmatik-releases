@@ -36,6 +36,7 @@ LOCK, STOP = os.path.join(DATA, "keeper.lock"), os.path.join(DATA, "keeper.stop"
 LOG = os.path.join(LOGS, "engine.log")
 PORT = 8765
 TICK = 1.0                                              # one second (tests hurry)
+STUCK = 180                                             # seconds: an engine this old that does not answer is stuck
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LINK = "colourMatik Engine.lnk"
 
@@ -135,7 +136,7 @@ def unhang():
         if len(note) != 2:
             return True
         pid, since = int(note[0]), float(note[1])
-        if time.time() - since > 180:
+        if time.time() - since > STUCK:
             if not is_engine(pid):
                 return True
             log(f"the engine ({pid}) does not answer: ending it")
