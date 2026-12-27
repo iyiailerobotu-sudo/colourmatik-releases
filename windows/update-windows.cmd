@@ -133,7 +133,7 @@ rem The admin prompt was declined (or could not be shown), so nothing ran. Tell
 rem the panel at once: its bar used to wait 15 minutes for an update that never
 rem started, then say "timed out". After a FAIL the engine lets the panel's
 rem retry start a new update. CMKPROG is not set this early, hence the path.
-if "%~1"=="/silent" <nul set /p "=FAIL|Windows admin approval was not given, so nothing was updated. Click retry and choose Yes." > "%APPDATA%\colourMatik\update_progress" 2>nul
+if "%~1"=="/silent" <nul set /p "=FAIL|Windows admin approval was not given, so nothing was updated. Click the update link again and choose Yes." > "%APPDATA%\colourMatik\update_progress" 2>nul
 echo ==^> Windows admin approval was not given, so nothing was updated.
 if not "%~1"=="/silent" pause
 exit /b 1

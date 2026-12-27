@@ -52,7 +52,7 @@
     .lib-item:hover .lib-x { display: block; }
 
     /* buttons are divs: the host paints its own look over real ones */
-    .btn { box-sizing: border-box; width: 100%; height: 34px; line-height: 34px; border-radius: 5px; text-align: center; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .btn { box-sizing: border-box; width: 100%; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 34px; line-height: 34px; border-radius: 5px; text-align: center; font-size: 12px; font-weight: 700; cursor: pointer; }
     #run { background: #e6e6e6; color: #161616; }
     #run:hover { background: #ffffff; }
     #run.off { background: #333333; color: #7d7d7d; cursor: default; }
@@ -100,7 +100,9 @@
     #format .lab { width: 92px; flex: 0 0 auto; font-size: 11px; color: #a4a4a4; }
     #tf { width: 100%; background: #262626; color: #dcdcdc; border: 1px solid #3c3c3c; border-radius: 4px; padding: 4px 6px; font-size: 11px; }
     #foot { font-size: 11px; color: #7d7d7d; line-height: 18px; }
-    #foot .link { margin-right: 12px; }
+    #foot .row { flex-wrap: wrap; }
+    #foot .link { margin-right: 12px; white-space: nowrap; }
+    #trust { white-space: nowrap; }
     #engine-link.down { color: #d9a04a; font-weight: 700; }
   </style>
 </head>

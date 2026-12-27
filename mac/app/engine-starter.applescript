@@ -18,7 +18,9 @@ if (do shell script "test -f " & quoted form of plist & " && echo yes || echo no
 end if
 
 if (do shell script "launchctl print " & svc & " >/dev/null 2>&1 && echo yes || echo no") is "yes" then
-	do shell script "launchctl kickstart " & svc & " >/dev/null 2>&1 || true"
+	-- An engine that has run for over three minutes and answers nothing for ten
+	-- seconds is stuck: end it (-k) and start a new one. A slow first start is not.
+	do shell script "k=''; p=$(launchctl print " & svc & " 2>/dev/null | awk '$1 == \"pid\" {print $3; exit}'); if [ -n \"$p\" ] && ! curl -s -m 10 -o /dev/null http://127.0.0.1:8765/version && [ -z \"$(ps -o etime= -p $p | grep -E '^ *0[0-2]:[0-9][0-9]$')\" ]; then k=-k; fi; launchctl kickstart $k " & svc & " >/dev/null 2>&1 || true"
 else
 	do shell script "launchctl bootstrap gui/" & uid & " " & quoted form of plist & " >/dev/null 2>&1 || true"
 	if (do shell script "launchctl print " & svc & " >/dev/null 2>&1 && echo yes || echo no") is "no" then

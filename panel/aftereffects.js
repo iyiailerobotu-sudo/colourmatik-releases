@@ -23,6 +23,7 @@ function httpJSON(method, path, payload, ms) {
     var r = _http.request({ host: "127.0.0.1", port: 8765, path: path, method: method, headers: headers }, function (res) {
       var buf = ""; res.setEncoding("utf8");
       res.on("data", function (d) { buf += d; });
+      res.on("aborted", function () { reject(new Error("The engine stopped while it was answering. Try again.")); });
       res.on("end", function () {
         _engineLink(true);
         var j = null; try { j = JSON.parse(buf); } catch (e) {}
@@ -67,15 +68,16 @@ function evalHost(call) {
 
 var HOST = {
   name: "After Effects", item: "layer", startHint: "", allClips: null,
-  pick: async function () {
-    var s = await evalHost("cm_getSelectedSourcePath()");
+  pick: async function (side) {
+    var s = await evalHost("cm_getSelectedSourcePath(" + (side === "src") + ")");
     if (!s.ok) return { path: null, message: s.message };
     return { path: s.path, name: s.layerName || null, at: (typeof s.curT === "number" && s.curT >= 0) ? s.curT : null, start: null, end: null,
-             layer: s.layerIndex || 0, comp: s.compId || 0, layerName: s.layerName || null };
+             layer: s.layerIndex || 0, comp: s.compId || 0, layerName: s.layerName || null, layerId: s.layerId || 0,
+             many: s.many || 1, effects: s.effects || 0, matched: !!s.matched };
   },
   canApply: function (clip) { return !!(clip && clip.layer); },
   apply: async function (clip, slot, strength) {
-    var r = await evalHost("cm_apply(" + parseInt(slot, 10) + ", " + (parseInt(strength, 10) || 0) + ", " + clip.layer + ", " + clip.comp + ", " + jsArg(clip.layerName) + ")");
+    var r = await evalHost("cm_apply(" + parseInt(slot, 10) + ", " + (parseInt(strength, 10) || 0) + ", " + clip.layer + ", " + clip.comp + ", " + jsArg(clip.layerName) + ", " + (clip.layerId || 0) + ")");
     if (!r.ok) throw new Error(r.message || "After Effects did not accept the effect.");
   },
   openUrl: function (u) { cs.openURLInDefaultBrowser(u); },

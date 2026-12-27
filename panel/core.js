@@ -77,6 +77,7 @@ function _sizeCards() {
     if (w > 40) $(id).style.height = Math.round((w - 2) * 9 / 16) + 2 + "px";
   }
 }
+const NO_PREVIEW = "No preview for this clip";
 async function _fillCard(side, clip) {
   $(side + "Name").textContent = clip.name || _baseName(clip.path);
   $(side + "Btn").className = "shot set" + (side === "ref" ? " left" : "");
@@ -86,26 +87,36 @@ async function _fillCard(side, clip) {
   try { j = await postJSON("/frame", { path: clip.path, at: clip.at, start: clip.start, end: clip.end }, 20000); } catch (e) { j = { error: _err(e) }; }
   if ((side === "ref" ? state.ref : state.target) !== clip) return;      // another clip was picked meanwhile
   if (j && j.img) { $(side + "Img").src = j.img; _show(side + "Ask", false); _show(side + "Img", true); }
-  else $(side + "Ask").textContent = "No preview for this clip";
+  else $(side + "Ask").textContent = NO_PREVIEW;
 }
 async function _pick(side) {
+  if (_busy === "update") return setStatus("Updating colourMatik.", "Matching is paused until the update is done.", "busy");
   if (_busy) return;
   const word = side === "ref" ? "reference" : "target";
   _busy = "pick"; refreshRun();                       // Match must not start with the clip this replaces
   const slow = setTimeout(() => setStatus("Reading the " + HOST.item + ".", "", "busy"), 400);
   try {
     let clip = null;
-    try { clip = await Promise.race([HOST.pick(), _sleep(60000).then(() => { throw new Error(HOST.name + " did not answer. Try again."); })]); }
+    try { clip = await Promise.race([HOST.pick(side), _sleep(60000).then(() => { throw new Error(HOST.name + " did not answer. Try again."); })]); }
     finally { clearTimeout(slow); _busy = ""; refreshRun(); }
     if (!clip || !clip.path) return setStatus((clip && clip.title) || "Nothing selected.", (clip && clip.message) || "Select the " + word + " " + HOST.item + ", then click the " + word + " card.", "error");
     if (side === "ref") { state.ref = clip; _show("lib-save", true); $("lib-save").textContent = "Save"; }
     else { state.target = clip; _closeResult(); }
     refreshRun();
     if (side === "src" && !HOST.canApply(clip)) setStatus("Target set.", "It is not on the timeline, so the match can be shown but not applied. Select it on the timeline to apply it.", "idle");
-    else if (state.ref && state.target) setStatus("Ready.", "The frame under the playhead is the one that is matched.", "idle");
+    else if (_note(side, clip)) setStatus(state.ref && state.target ? "Ready." : "Note.", _note(side, clip), "idle");
+    else if (state.ref && state.target) setStatus("Ready.", typeof state.ref.at === "number" && typeof state.target.at === "number" ? "The frame under the playhead is the one that is matched." : "The playhead is not on both clips, so several moments of each are used.", "idle");
     else setStatus("", side === "ref" ? "Now select the " + HOST.item + " to change and click Target." : "Now select the " + HOST.item + " with the look you want and click Reference.", "idle");
     await _fillCard(side, clip);
   } catch (e) { setStatus("Error.", _err(e), "error"); }
+}
+/* What the user could not guess from the picture. The hosts say how many clips are
+ * selected, and whether the clip has effects: colourMatik reads the clip's own file. */
+function _note(side, clip) {
+  if (clip.many > 1) return clip.many + " " + HOST.item + "s are selected. Only " + (clip.name || _baseName(clip.path)) + " is used.";
+  if (side === "ref" && (clip.effects || clip.matched)) return "This " + HOST.item + " has effects. Its original colours are used, without them. To copy the finished look, export it and use that file.";
+  if (side === "src" && clip.effects) return "This " + HOST.item + " already has effects. They stay on and change the result: switch them off for an exact match.";
+  return "";
 }
 const captureRef = () => _pick("ref");
 const captureSrc = () => _pick("src");
@@ -143,13 +154,15 @@ async function loadLibrary() {
 const _cardTime = (c) => typeof c.at === "number" ? c.at : (typeof c.start === "number" && c.end > c.start) ? (c.start + c.end) / 2 : null;
 async function saveRefToLibrary(ev) {
   if (ev && ev.stopPropagation) ev.stopPropagation();                    // the card behind it picks a clip
-  if (!state.ref || $("lib-save").textContent !== "Save") return;
+  const ref = state.ref, say = (t) => { if (state.ref === ref) $("lib-save").textContent = t; };
+  if (!ref || $("lib-save").textContent !== "Save") return;
+  say("Saving");
   try {
-    const j = await postJSON("/library_add", { path: state.ref.path, t: _cardTime(state.ref) }, 20000);
+    const j = await postJSON("/library_add", { path: ref.path, t: _cardTime(ref) }, 20000);
     if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
-    $("lib-save").textContent = "Saved";
+    say("Saved");
     loadLibrary();
-  } catch (e) { setStatus("Not saved.", _err(e), "error"); }
+  } catch (e) { say("Save"); setStatus("Not saved.", _err(e), "error"); }
 }
 
 /* ---- the result ------------------------------------------------------------ */
@@ -209,7 +222,7 @@ async function _matchClips(target, ref, jobId) {
     source_in: target.start, source_out: target.end, source_at: target.at,
     reference_in: ref.start, reference_out: ref.end, reference_at: ref.at, job_id: jobId || null, preview: false,
   }, 300000);
-  if (!j || !j.ok) throw new Error((j && j.error) || "the engine did not answer");
+  if (!j || !j.ok) throw new Error(j && /file not found/i.test(j.error) ? "A clip's file was not found. Is its drive connected?" : (j && j.error) || "the engine did not answer");
   return j;
 }
 async function run() {
@@ -229,7 +242,8 @@ async function run() {
     if (!old) _openResult(j);
     state.slot = slot.slot; state.matchTarget = target;
     if (HOST.canApply(target)) {
-      await _put(target, slot.slot, 100, (e) => { if (gen === _runGen) setStatus("Not applied.", _err(e), "error"); });
+      const lost = (e) => { if (gen === _runGen) setStatus("Not applied.", _err(e), "error"); };
+      try { await _put(target, slot.slot, 100, lost); } catch (e) { return lost(e); }
       if (gen !== _runGen) return;
       setStatus("Matched.", old ? "The engine is still the old version, so the result cannot be shown or corrected here. Click Restart engine, then match again." : _story(j.info), "done");
     } else setStatus("Matched, not applied.", "Select the target on the timeline, click Target and match again to put it on the clip.", "done");
@@ -322,28 +336,36 @@ async function matchAll() {
   const label = $("run-all-label");
   try {
     label.textContent = "Reading the timeline";
-    const clips = await HOST.allClips();
-    if (!clips.length) throw new Error("There are no video clips on this timeline.");
-    label.textContent = "Sorting " + clips.length + " clips";
-    const g = await postJSON("/group_shots", { items: clips.map((c, i) => ({ id: i, path: c.path, "in": c.start, out: c.end })) }, 120000);
-    if (!g || !g.ok) throw new Error((g && g.error) || "the clips could not be read");
-    let applied = 0, unsure = 0, told = false;
+    const all = await HOST.allClips(), same = (a, b) => a === b || Math.abs(a - b) < 0.001;
+    if (!all.length) throw new Error("There are no video clips on this timeline.");
+    // The reference has its look already: it must not change under the user.
+    const clips = all.filter((c) => !(ref.item && c.path === ref.path && (ref.start == null || (same(c.start, ref.start) && same(c.end, ref.end)))));
+    if (!clips.length) throw new Error("The reference is the only clip on this timeline.");
+    let applied = 0, unsure = 0, told = false, why = "";
+    const groups = [];
+    for (let k = 0; k < clips.length; k += 60) {                           // the engine sorts 60 at a time
+      label.textContent = "Sorting " + clips.length + " clips";
+      const g = await postJSON("/group_shots", { items: clips.slice(k, k + 60).map((c, i) => ({ id: k + i, path: c.path, "in": c.start, out: c.end })) }, 120000);
+      if (!g || !g.ok) throw new Error((g && g.error) || "the clips could not be read");
+      if (g.failed && g.failed.length) why = "the file could not be read (is its drive connected?)";
+      for (const one of g.groups) groups.push(one);
+    }
     const say = () => {
       const missed = clips.length - applied;
-      setStatus("Matched " + applied + " of " + clips.length + " clips.", (unsure ? unsure + " of them show something very different from the reference: check those. " : "") +
-        (missed ? missed + " could not be read or changed (offline media, or more than 60 clips)." : ""), applied ? "done" : "error");
+      setStatus(applied ? "Matched " + applied + " of " + clips.length + " clips." : "Not matched.", (unsure ? unsure + " of them show something very different from the reference: check those. " : "") +
+        (missed ? (applied ? missed + (missed > 1 ? " were" : " was") + " left as before: " : "") + (why || "the host did not accept the change") : ""), applied ? "done" : "error");
     };
-    for (let k = 0; k < g.groups.length; k++) {
-      label.textContent = "Matching " + (k + 1) + " of " + g.groups.length;
-      const members = g.groups[k].map((i) => clips[i]).filter(Boolean);
+    for (let k = 0; k < groups.length; k++) {
+      label.textContent = "Matching " + (k + 1) + " of " + groups.length;
+      const members = groups[k].map((i) => clips[i]).filter(Boolean);
       const lead = members.reduce((a, b) => ((b.end || 0) - (b.start || 0) > (a.end || 0) - (a.start || 0) ? b : a), members[0]);
       try {
         const j = await _matchClips({ path: lead.path, start: lead.start, end: lead.end, at: null }, ref);
         const s = await postJSON("/effect_lut", { rid: j.rid }, 30000);
-        if (!s || !s.ok) continue;
+        if (!s || !s.ok) throw new Error((s && s.error) || "the look could not be written");
         if (j.info && j.info.confidence === "low") unsure += members.length;
-        for (const m of members) { try { await _put(m, s.slot, 100, () => { applied--; if (told && !_busy && !state.rid) say(); }); applied++; } catch (e) {} }
-      } catch (e) {}
+        for (const m of members) { try { await _put(m, s.slot, 100, (e) => { applied--; why = _err(e); if (told && !_busy && !state.rid) say(); }); applied++; } catch (e) { why = _err(e); } }
+      } catch (e) { why = _err(e); }
     }
     told = true; say();
   } catch (e) { setStatus("Not matched.", _err(e), "error"); }
@@ -374,7 +396,7 @@ async function showReviewFolder() { try { await postJSON("/reveal", { path: _rev
 /* ---- updates ----------------------------------------------------------------
  * The engine knows the newest release (it asks once a day) and runs the
  * updater; this panel only starts it and follows its progress. */
-let updateReady = false;
+let updateReady = false, _updateLater = null;
 function semverGt(a, b) {
   const x = String(a).split("."), y = String(b).split(".");
   for (let i = 0; i < 3; i++) { const p = +x[i] || 0, q = +y[i] || 0; if (p !== q) return p > q; }
@@ -383,12 +405,9 @@ function semverGt(a, b) {
 async function _version(ms) {
   try { const j = await getJSON("/version", ms || 2500); return j && j.version ? j : null; } catch (e) { return null; }
 }
-/* The engine newer than this panel = installed, but the host still runs the old
- * panel from memory. Said plainly, or it reads as "the update did nothing". */
-async function _restartPending() { const v = await _version(3000); return v && semverGt(v.version, LOCAL_VERSION) ? v.version : null; }
-/* The older of engine and panel: comparing only the engine hid a panel that
- * had failed to reinstall. */
-async function _installedVersion() { const v = await _version(3000); return !v || semverGt(v.version, LOCAL_VERSION) ? LOCAL_VERSION : v.version; }
+async function _engineVersion() { const v = await _version(3000); return v ? v.version : LOCAL_VERSION; }
+/* A newer release always wins: a panel that once failed to reinstall used to ask
+ * for a restart for ever, and never looked for the next version. */
 async function _latestRelease(force) {
   const j = await getJSON("/update_check" + (force ? "?force=1" : ""), 20000);
   if (!j || (!j.version && !j.ok)) throw new Error((j && j.error) || "no answer");
@@ -396,18 +415,35 @@ async function _latestRelease(force) {
 }
 function _sayRestart(v) {
   $("update-link").textContent = "Restart " + HOST.name;
-  setStatus("Version " + v + " is installed.", "Quit " + HOST.name + " and open it again to load the new panel.", "done");
+  setStatus("Version " + v + " is installed.", "Quit " + HOST.name + " and open it again to load the new panel. If this message stays, run the colourMatik installer again.", "done");
+}
+/* What there is to do: { from, to } to update, { restart } when the engine is newer
+ * than this panel (installed, but the host still runs the old one from memory). */
+async function _updateNeed(force) {
+  const have = await _engineVersion();
+  let j = null, bad = null;
+  try { j = await _latestRelease(force); } catch (e) { bad = e; }
+  if (j && j.version && semverGt(j.version, have)) return { from: have, to: j.version };
+  if (semverGt(have, LOCAL_VERSION)) return { restart: have };
+  if (bad) throw bad;
+  return {};
 }
 async function runSelfUpdate(fromVersion) {
   if (_busy === "update") return;
-  if (_busy) { setTimeout(autoUpdateCheck, 60000); return; }             // never restart the engine mid-match
+  if (_busy) {                                                           // never restart the engine mid-match
+    $("update-link").textContent = "Update waits for the match";
+    if (_updateLater) clearTimeout(_updateLater);
+    _updateLater = setTimeout(() => runSelfUpdate(fromVersion), 5000);
+    return;
+  }
+  _updateLater = null;
   _busy = "update"; refreshRun(); _barStart();
   const el = $("update-link");
   let label = "Updating";
   try {
     const r = await postJSON("/update_now", {}, 8000);
     if (!r || !r.ok) throw new Error((r && r.error) || "the engine could not start the update");
-    setStatus("Updating colourMatik.", "You can keep working. On Windows, approve the admin prompt.", "busy");
+    setStatus("Updating colourMatik.", "You can keep editing. Matching is paused until it is done. On Windows, approve the admin prompt.", "busy");
     const t0 = Date.now();
     let pct = 0.02, msg = "Starting";
     while (Date.now() - t0 < 15 * 60 * 1000) {
@@ -444,35 +480,46 @@ async function runSelfUpdate(fromVersion) {
 async function checkForUpdates() {
   const el = $("update-link");
   if (_busy === "update") return;
-  if (updateReady) { updateReady = false; runSelfUpdate(await _installedVersion()); return; }
+  if (updateReady) { updateReady = false; runSelfUpdate(await _engineVersion()); return; }
   el.textContent = "Checking";
   try {
-    const pending = await _restartPending();
-    if (pending) return _sayRestart(pending);
-    const local = await _installedVersion(), j = await _latestRelease(true);
-    if (j.version && semverGt(j.version, local)) { el.textContent = "Installing v" + j.version; runSelfUpdate(local); }   // one click installs
+    const need = await _updateNeed(true);
+    if (need.restart) return _sayRestart(need.restart);
+    if (need.to) { el.textContent = "Installing v" + need.to; runSelfUpdate(need.from); }   // one click installs
     else el.textContent = "Up to date";
   } catch (e) { el.textContent = "Check failed"; }
 }
-/* Once per panel open, when the engine answers. */
+/* Once per panel open, when the engine answers. An update that failed (or whose
+ * admin prompt was declined) waits for a click instead of asking at every open. */
+let _autoChecked = false;
 async function autoUpdateCheck() {
+  _autoChecked = true;
   try {
-    const pending = await _restartPending();
-    if (pending) return _sayRestart(pending);
-    const local = await _installedVersion(), j = await _latestRelease(false);
-    if (j && j.version && semverGt(j.version, local)) runSelfUpdate(local);
+    const need = await _updateNeed(false);
+    if (need.restart) return _sayRestart(need.restart);
+    if (!need.to) return;
+    let last = null;
+    try { last = await getJSON("/update_progress", 2500); } catch (e) {}
+    if (last && last.failed) { updateReady = true; $("update-link").textContent = "Update to v" + need.to; return; }
+    runSelfUpdate(need.from);
   } catch (e) {}
 }
 
 /* ---- the engine ------------------------------------------------------------- */
 let _engineUp = null;       // every answer and every refused connection sets it, so the header is never out of date
 function _engineLink(up) {
-  if (up === _engineUp) return;
+  if (up === _engineUp || (!up && _busy === "update")) return;             // an update restarts it: that is not "off"
+  const back = up && _engineUp === false;
   _engineUp = up;
   $("engine-link").textContent = up ? "Restart engine" : "Start engine";
   $("engine-link").className = "link" + (up ? "" : " down");
   $("engine-dot").className = up ? "up" : "down";
   $("engine-state").textContent = up ? "Ready" : "Engine is off";
+  if (!back) return;                                                     // it came back: fetch what was missed
+  loadLibrary();
+  if (state.ref && $("refAsk").textContent === NO_PREVIEW) _fillCard("ref", state.ref);
+  if (state.target && $("srcAsk").textContent === NO_PREVIEW) _fillCard("src", state.target);
+  if (!_autoChecked) autoUpdateCheck();
 }
 async function engineControl() {
   if (_busy) return;
@@ -526,16 +573,18 @@ setStatus("", "Pick the look you want, then the " + HOST.item + " to change.", "
 
 /* The engine needs a moment after login, an install or an update. */
 (async function engineWait() {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; ; i++) {
     if (await _version(2500)) {
       _engineLink(true); _sizeCards(); loadLibrary();
-      if (i > 0) setStatus("Ready.", "Pick the look you want, then the " + HOST.item + " to change.", "idle");
-      autoUpdateCheck();
+      if (i > 0 && !_busy) setStatus("Ready.", "Pick the look you want, then the " + HOST.item + " to change.", "idle");
+      if (!_autoChecked) autoUpdateCheck();
       return;
     }
     if (i === 0) { $("engine-state").textContent = "Starting"; setStatus("The engine is starting.", "This takes up to half a minute after login or an update.", "busy"); }
-    await _sleep(3000);
+    if (i === 40) {
+      _engineUp = null; _engineLink(false);                               // the header still says "Starting"
+      setStatus("The engine is off.", "Click \"Start engine\" below. If that does not help, run the colourMatik installer again.", "error");
+    }
+    await _sleep(i < 40 ? 3000 : 10000);                                  // started later (Windows: from the Start menu): noticed too
   }
-  _engineUp = null; _engineLink(false);                                   // the header still says "Starting"
-  setStatus("The engine is off.", "Click \"Start engine\" below. If that does not help, run the colourMatik installer again.", "error");
 })();

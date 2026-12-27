@@ -20,7 +20,9 @@ function cm_esc(s) {
         c = s.charAt(i);
         if (c === '\\') o += '\\\\'; else if (c === '"') o += '\\"';
         else if (c === '\n') o += '\\n'; else if (c === '\r') o += '\\r';
-        else if (c === '\t') o += '\\t'; else o += c;
+        else if (c === '\t') o += '\\t';
+        else if (c < ' ') o += '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4);      // (a soft line break in a layer name)
+        else o += c;
     }
     return o;
 }
@@ -97,7 +99,13 @@ function cm_selLayer(comp) {
  * file directly; a PRECOMP (or solid/text/shape) is rendered to a temp PNG.
  * Returns { path: string|null, diag: string } — diag surfaces WHY it failed. */
 var _cmDiag = "";
-function cm_layerImagePath(L) {
+/* The comp's time, or the middle of the layer when the playhead is not on it: before
+ * its start and after its end the file shows something the comp never does. */
+function cm_timeOn(L, comp) {
+    var t = comp.time, a = Math.min(L.inPoint, L.outPoint), b = Math.max(L.inPoint, L.outPoint);
+    return (t >= a && t < b) ? t : (a + b) / 2;
+}
+function cm_layerImagePath(L, asTarget) {
     _cmDiag = "";
     // 1) plain footage file
     try {
@@ -131,14 +139,20 @@ function cm_layerImagePath(L) {
         }
     } catch (eP) {}
     var png = new File(dir.fsName + "/cmk_" + (new Date()).getTime() + ".png");
+    // A target drawn by this comp (solid, text, adjustment layer): its earlier match
+    // must not be in the picture, or the new match undoes it.
+    var ours = null;
+    try { if (asTarget && target !== L.source) ours = cm_findEffect(L); } catch (eF) {}
+    if (ours && !ours.enabled) ours = null;
     try {
+        if (ours) ours.enabled = false;
         // Render at the comp's CURRENT time (mapped into the precomp), not frame 0 —
         // frame 0 is often a slate/empty/green-screen frame that has nothing to do
         // with what the user is looking at, and matching on it gives absurd results.
         var t = 0;
         try {
             var host = cm_activeComp();
-            if (host) { t = host.time; if (target !== host) t = host.time - L.startTime; }
+            if (host) { t = cm_timeOn(L, host); if (target !== host) t -= L.startTime; }
         } catch (eT) { t = 0; }
         try {
             var maxT = target.duration - target.frameDuration;
@@ -163,15 +177,30 @@ function cm_layerImagePath(L) {
         _cmDiag += "png-render-timeout ";
         return null;
     } catch (e4) { _cmDiag += "render error: " + e4.toString() + " "; return null; }
+    finally { try { if (ours) ours.enabled = true; } catch (eO) {} }
+}
+/* The picture of an image sequence under source second t: its file is the first one. */
+function cm_sequenceFrame(L, path, t) {
+    var m = path.match(/^(.*?)(\d+)(\.(png|jpe?g|tiff?|exr|dpx|tga|bmp|webp))$/i);
+    if (!m || L.source.mainSource.isStill) return null;
+    var fps = L.source.mainSource.displayFrameRate || L.source.frameRate, n = String(parseInt(m[2], 10) + Math.floor(Math.max(0, t) * fps + 0.001));
+    while (n.length < m[2].length) n = "0" + n;
+    var f = new File(m[1] + n + m[3]);
+    return f.exists ? f.fsName : path;
 }
 /* Resolve the target layer by index, VERIFIED by name. AE layer indices shift on
  * every reorder/delete — blindly trusting a stale index applies the effect to an
  * unrelated layer. If the name no longer matches, find the layer by its (unique)
  * name; if it's ambiguous or gone, return null so the caller errors loudly
- * instead of silently grading the wrong layer. */
-function cm_layerByIndex(comp, idx, name) {
+ * instead of silently grading the wrong layer. AE 22 and newer give every layer an
+ * id that stays with it: then nothing has to be guessed. */
+function cm_layerByIndex(comp, idx, name, id) {
     idx = Number(idx);
-    var L = null;
+    var L = null, q;
+    if (id) {
+        for (q = 1; q <= comp.numLayers; q++) if (comp.layer(q).id === Number(id)) return comp.layer(q);
+        return null;
+    }
     if (idx && idx >= 1 && idx <= comp.numLayers) { try { L = comp.layer(idx); } catch (e) {} }
     if (!name) return L || cm_selLayer(comp);   // legacy path: no identity available
     if (L && L.name === name) return L;
@@ -201,18 +230,18 @@ function cm_addEffect(par) {
 
 /* (A) read the currently-selected layer's image path (file, or rendered PNG for a
  *     precomp/solid/etc.) + its layer index */
-function cm_getSelectedSourcePath() {
+function cm_getSelectedSourcePath(asTarget) {
     try {
         var comp = cm_activeComp(); if (!comp) return cm_res(false, "Open a composition first.");
         var L = cm_selLayer(comp);  if (!L)   return cm_res(false, "Select a layer in the timeline.");
-        var path = cm_layerImagePath(L);
+        var path = cm_layerImagePath(L, asTarget);
         if (!path) return cm_res(false, "Couldn't read '" + L.name + "'. " + _cmDiag);
         // The SOURCE-media time under the playhead: "take the colour from the
         // frame I am showing you", not an average of the whole clip. Time-remap
         // aware; stretch-aware; clamped into the source.
         var curT = -1;
         try {
-            var t = comp.time;
+            var t = cm_timeOn(L, comp);
             if (L.timeRemapEnabled && L.timeRemap) {
                 curT = L.timeRemap.valueAtTime(t, false);
             } else {
@@ -221,10 +250,24 @@ function cm_getSelectedSourcePath() {
             }
             var dur = (L.source && L.source.duration) ? L.source.duration : 0;
             if (dur > 0) { if (curT < 0) curT = 0; if (curT > dur - 0.05) curT = Math.max(0, dur - 0.05); }
+            var ms = L.source && L.source.mainSource, one = null;
+            if (ms && ms.file) one = cm_sequenceFrame(L, path, curT);
+            if (one) { path = one; curT = -1; }
+            // a frame rate set in Interpret Footage: AE's seconds are not the file's
+            else if (ms && ms.conformFrameRate > 0 && ms.nativeFrameRate > 0) curT = curT * ms.conformFrameRate / ms.nativeFrameRate;
         } catch (e) { curT = -1; }
+        // what the panel tells the user: other effects on the layer, more layers selected
+        var many = 0, effects = 0, matched = false, i, fx;
+        try { for (i = 0; i < comp.selectedLayers.length; i++) if (comp.selectedLayers[i].property("ADBE Effect Parade")) many++; } catch (eM) {}
+        try {
+            var par = L.property("ADBE Effect Parade"), mine = cm_findEffect(L);
+            matched = !!(mine && mine.enabled);
+            for (i = 1; i <= par.numProperties; i++) { fx = par.property(i); if (fx.enabled && !(mine && fx.propertyIndex === mine.propertyIndex)) effects++; }
+        } catch (eX) {}
         // compId pins the apply to THIS comp — cm_apply must not guess from whatever
         // viewer happens to be active minutes later when the match finishes.
-        return cm_res(true, "OK", '"path":"' + cm_esc(path) + '","layerName":"' + cm_esc(L.name) + '","layerIndex":' + L.index + ',"compId":' + comp.id + ',"curT":' + curT);
+        return cm_res(true, "OK", '"path":"' + cm_esc(path) + '","layerName":"' + cm_esc(L.name) + '","layerIndex":' + L.index + ',"compId":' + comp.id + ',"curT":' + curT +
+                      ',"layerId":' + (L.id || 0) + ',"many":' + many + ',"effects":' + effects + ',"matched":' + matched);
     } catch (e) { return cm_res(false, "Error: " + e.toString()); }
 }
 
@@ -247,12 +290,12 @@ function cm_compForApply(compId) {
 /* (B) apply/ensure the effect on the TARGET layer (by remembered index) + set both params.
  * cm_context() (openInViewer) MUST run BEFORE beginUndoGroup — beginUndoGroup itself
  * needs a valid current context, so establishing it first is the fix. */
-function cm_apply(slot, intensity, layerIndex, compId, layerName) {
+function cm_apply(slot, intensity, layerIndex, compId, layerName, layerId) {
     var comp = compId ? cm_compForApply(compId) : cm_context();
     if (!comp) return cm_res(false, "Open a composition first.");
     app.beginUndoGroup("colourMatik: Match & Apply");
     try {
-        var L = cm_layerByIndex(comp, layerIndex, layerName);
+        var L = cm_layerByIndex(comp, layerIndex, layerName, layerId);
         if (!L) return cm_res(false, "The TARGET layer" + (layerName ? " '" + layerName + "'" : "") + " is no longer in '" + comp.name + "' — re-select it and match again.");
         var par = L.property("ADBE Effect Parade"); if (!par) return cm_res(false, "This layer cannot hold effects.");
         var fx = cm_findEffect(L);

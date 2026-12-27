@@ -27,6 +27,28 @@ async function _ask(method, path, payload, ms) {
 function getJSON(path, ms) { return _ask("GET", path, null, ms); }
 function postJSON(path, payload, ms) { return _ask("POST", path, payload, ms); }
 
+/* The part of its file a timeline clip shows, in the file's own seconds: long source
+ * files hold many scenes, and only this one is being graded. speed: file seconds per
+ * sequence second, -1 when reversed. Premiere has been seen to give the in and out
+ * points of a retimed clip divided by its speed: then they are as far apart as the
+ * clip is long on the timeline, and are put back. */
+async function usedPart(c) {
+  const sec = async (f) => { try { const t = await c[f](); return t && isFinite(t.seconds) ? t.seconds : null; } catch (e) { return null; } };
+  let inS = await sec("getInPoint"), outS = await sec("getOutPoint"), speed = 1;
+  const start = await sec("getStartTime"), end = await sec("getEndTime");
+  try {
+    const sp = await c.getSpeed(), v = sp && typeof sp.value === "number" ? sp.value : sp;
+    if (typeof v === "number" && isFinite(v) && v) speed = v;
+  } catch (e) {}
+  if (inS != null && outS != null && start != null && end > start && Math.abs(Math.abs(speed) - 1) > 0.01) {
+    const long = (outS - inS) / (end - start), v = Math.abs(speed);
+    if (Math.abs(long - 1) < Math.abs(long - v) * 0.2) { inS *= v; outS *= v; }
+  }
+  try { if (Number(await c.isSpeedReversed())) speed = -1; } catch (e) {}
+  if (inS != null && outS != null && outS - inS < 0.04) inS = outS = null;
+  return { inS, outS, start, end, speed };
+}
+
 /* ---- Read the selected clip: timeline first (so we can grab the track item
  * for applying an effect AND its used in/out segment), then the bin (path only). */
 async function getSelected() {
@@ -34,10 +56,11 @@ async function getSelected() {
   if (!project) throw new Error("No project is open.");
 
   const seq = await project.getActiveSequence();
-  let noFile = false;            // a timeline clip is selected, but it has no media file
+  let noFile = false, sound = false;   // selected on the timeline: something without a media file / a sound clip
   if (seq) {
     const tsel = await seq.getSelection();
     const clips = tsel ? await tsel.getTrackItems() : [];
+    const found = [];
     for (const c of clips) {
       // Skip AUDIO track items of linked clips when the API can tell us — applying
       // a video effect to an audio component chain fails cryptically. When the
@@ -46,7 +69,7 @@ async function getSelected() {
         if (typeof c.getMediaType === "function" && ppro.Constants && ppro.Constants.MediaType
             && ppro.Constants.MediaType.AUDIO !== undefined) {
           const mt = await c.getMediaType();
-          if (String(mt) === String(ppro.Constants.MediaType.AUDIO)) continue;
+          if (String(mt) === String(ppro.Constants.MediaType.AUDIO)) { sound = true; continue; }
         }
       } catch (e) {}
       if (typeof c.getComponentChain === "function") {      // video clip on the timeline
@@ -57,62 +80,31 @@ async function getSelected() {
         } catch (e) {}
         if (!p) noFile = true;
         if (p) {
-          // The segment actually used in the edit (source-media seconds). Long
-          // source files hold many scenes — sampling only this range is what
-          // makes the match reflect the shot you're grading.
-          let inS = null, outS = null, atS = null;
-          try {
-            const ti = await c.getInPoint();
-            const to = await c.getOutPoint();
-            if (ti && typeof ti.seconds === "number" && isFinite(ti.seconds)) inS = ti.seconds;
-            if (to && typeof to.seconds === "number" && isFinite(to.seconds)) outS = to.seconds;
-            if (inS != null && outS != null && outS - inS < 0.04) { inS = null; outS = null; }
-          } catch (e) {}
+          const u = await usedPart(c);
           // "Take the colour from the frame I am showing": if the playhead sits
-          // on this clip, capture the exact SOURCE time under it.
+          // on this clip, the exact SOURCE second under it. Reversed: the range.
+          let atS = null;
           try {
             const pos = await seq.getPlayerPosition();
             const posS = pos && typeof pos.seconds === "number" ? pos.seconds
                         : (typeof pos === "number" ? pos / 254016000000 : null);
-            const ts = await c.getStartTime();
-            const te = await c.getEndTime();
-            const startS = ts && typeof ts.seconds === "number" ? ts.seconds : null;
-            const endS = te && typeof te.seconds === "number" ? te.seconds : null;
-            if (posS != null && startS != null && endS != null &&
-                posS >= startS && posS < endS && inS != null) {
-              // SEQUENCE seconds x clip speed = SOURCE seconds. A 119.54% clip
-              // sampled without this reads a frame ~20% earlier than the one on
-              // screen (field case) - the whole match then describes the wrong
-              // moment. Speed unavailable or remapped/reversed -> drop the
-              // playhead capture entirely and let the in/out range sampling
-              // (which is speed-agnostic) take over.
-              let speed = 1.0;
-              try {
-                if (typeof c.getSpeed === "function") {
-                  const sp = await c.getSpeed();
-                  const v = (sp && typeof sp.value === "number") ? sp.value
-                          : (typeof sp === "number" ? sp : null);
-                  if (v != null && isFinite(v)) speed = v;
-                }
-              } catch (e) {}
-              if (speed > 0) {
-                atS = inS + (posS - startS) * speed;
-                // Clamp inside the used segment: a slowed clip's sequence
-                // offset can otherwise run past the out-point into leader /
-                // the next scene of the source file.
-                if (outS != null && atS > outS - 0.02) atS = Math.max(inS, outS - 0.02);
-              }
-              // speed <= 0 (reversed) -> atS stays null: range sampling instead.
+            if (posS != null && u.start != null && u.end != null && posS >= u.start && posS < u.end && u.inS != null && u.speed > 0) {
+              atS = u.inS + (posS - u.start) * u.speed;
+              // Clamp inside the used segment: a slowed clip's sequence offset can
+              // otherwise run past the out-point into the next scene of the file.
+              if (u.outS != null && atS > u.outS - 0.02) atS = Math.max(u.inS, u.outS - 0.02);
             }
           } catch (e) {}
-          return { path: p, trackItem: c, inS, outS, atS };
+          found.push({ path: p, trackItem: c, inS: u.inS, outS: u.outS, atS });
         }
       }
     }
+    if (found.length) return Object.assign(found[0], { many: found.length }, await effectsOn(project, found[0].trackItem));
   }
   // Never fall through to whatever is highlighted in the Project panel: that is
   // another clip, and only the small picture would show it.
   if (noFile) return { path: null, title: "Can't use this.", message: "This item has no media file: nested sequences, titles and adjustment layers can't be read. Select a normal clip." };
+  if (sound) return { path: null, title: "Can't use this.", message: "Only sound is selected. Select the video clip." };
   const sel = await ppro.ProjectUtils.getSelection(project);
   const items = sel ? await sel.getItems() : [];
   for (const it of items) {
@@ -139,13 +131,28 @@ async function findEffect(project, chain) {
   return null;
 }
 
+/* Does the clip carry effects besides the two every clip has, and is ours on it? */
+async function effectsOn(project, trackItem) {
+  const r = { effects: 0, matched: false };
+  try {
+    const chain = await trackItem.getComponentChain(), comps = [];
+    project.lockedAccess(() => { const n = chain.getComponentCount(); for (let i = 0; i < n; i++) comps.push(chain.getComponentAtIndex(i)); });
+    for (const c of comps) {
+      const mn = String(await c.getMatchName() || "");
+      if (CM_RE.test(mn)) r.matched = true;
+      else if (mn && !/ADBE (Vector )?(Motion|Opacity|Geometry)/i.test(mn)) r.effects++;
+    }
+  } catch (e) {}
+  return r;
+}
+
 async function ensureEffect(project, trackItem) {
   const chain = await trackItem.getComponentChain();
   let fx = await findEffect(project, chain);
   if (fx) return fx;
   const names = await ppro.VideoFilterFactory.getMatchNames();
   const mn = names.find((n) => CM_RE.test(n));
-  if (!mn) throw new Error("colourMatik effect not installed — restart Premiere once after installing it.");
+  if (!mn) throw new Error("Premiere has not loaded the colourMatik effect yet. Quit Premiere and open it again.");
   const comp = await ppro.VideoFilterFactory.createComponent(mn);
   project.lockedAccess(() => { project.executeTransaction((ca) => ca.addAction(chain.createAppendComponentAction(comp)), "colourMatik: add effect"); });
   return await findEffect(project, chain);
@@ -166,19 +173,20 @@ function setEffectParams(project, fx, values) {
 
 /* One at a time: two overlapping calls both found no effect on the clip and both
  * added one (moving Strength while Premiere was still adding it). A call that
- * hangs holds the next one up for 5 s at most. */
+ * hangs holds the next one up for 20 s at most. */
 let _applying = Promise.resolve();
 function applyEffect(trackItem, slot, intensityPct) {
   const run = _applying.then(() => _applyEffect(trackItem, slot, intensityPct));
-  _applying = Promise.race([run.catch(() => {}), _sleep(5000)]);
+  _applying = Promise.race([run.catch(() => {}), _sleep(20000)]);
   return run;
 }
 async function _applyEffect(trackItem, slot, intensityPct) {
   const project = await ppro.Project.getActiveProject();
+  if (!project) throw new Error("No project is open.");
   const fx = await ensureEffect(project, trackItem);
-  if (!fx) throw new Error("couldn't add the colourMatik effect");
+  if (!fx) throw new Error("Premiere did not add the colourMatik effect.");
   const values = { "Match Slot": slot, "Intensity": intensityPct };
-  if (!setEffectParams(project, fx, values)) throw new Error("couldn't set effect params");
+  if (!setEffectParams(project, fx, values)) throw new Error("Premiere did not accept the effect's settings.");
   return true;
 }
 
@@ -208,13 +216,8 @@ async function getAllVideoClips() {
         const clip = ppro.ClipProjectItem.cast(pi);
         const p = clip ? await clip.getMediaFilePath() : null;
         if (!p) continue;
-        let inS = null, outS = null;
-        try {
-          const a = await c.getInPoint(); const b = await c.getOutPoint();
-          if (a && isFinite(a.seconds)) inS = a.seconds;
-          if (b && isFinite(b.seconds)) outS = b.seconds;
-        } catch (e) {}
-        clips.push({ id: clips.length, path: p, inS, outS, trackItem: c });
+        const u = await usedPart(c);
+        clips.push({ id: clips.length, path: p, inS: u.inS, outS: u.outS, trackItem: c });
       } catch (e) {}
     }
   }
@@ -238,7 +241,7 @@ const HOST = {
   startHint: _isWindows() ? "Click \"colourMatik Engine\" in the Start menu. This panel notices by itself." : "",
   async pick() {
     const s = await getSelected();
-    return s.path ? { path: s.path, at: typeof s.atS === "number" ? s.atS : null, start: s.inS, end: s.outS, item: s.trackItem }
+    return s.path ? { path: s.path, at: typeof s.atS === "number" ? s.atS : null, start: s.inS, end: s.outS, item: s.trackItem, many: s.many, effects: s.effects, matched: s.matched }
       : (s.message ? { title: s.title, message: s.message } : null);
   },
   canApply: (clip) => !!(clip && clip.item),
