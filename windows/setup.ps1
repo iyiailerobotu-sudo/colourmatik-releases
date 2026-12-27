@@ -52,7 +52,8 @@ if (Test-Path $rtPy) {
     $have = ((Get-Content ".venv\RUNTIME_ID" -Raw -ErrorAction SilentlyContinue) + "").Trim()
     $venvPy = ".\.venv\Scripts\python.exe"
     $ready = $false
-    if ($want -eq $have -and (Test-Path $venvPy)) { $ready = Invoke-Py $venvPy $imports }
+    # (pythonw.exe runs the keeper: antivirus programs sometimes take it away)
+    if ($want -eq $have -and (Test-Path $venvPy) -and (Test-Path ".\.venv\Scripts\pythonw.exe")) { $ready = Invoke-Py $venvPy $imports }
     if ($ready) { Write-Host "==> Engine environment ready (bundled runtime $want)."; Warm-Up $venvPy; return }
     # (this folder's engine: another user of the PC may be running their own)
     $running = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |

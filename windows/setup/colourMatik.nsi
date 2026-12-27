@@ -100,6 +100,14 @@ Function .onInit
   SetErrorLevel 2
   Quit
   extract_no:
+  ; One Setup at a time: a second one, opened because the first seemed slow, took
+  ; away the files the first was installing from.
+  System::Call 'kernel32::CreateMutex(p 0, i 0, t "colourMatikSetup") p .r1 ?e'
+  Pop $0
+  StrCmp $0 183 0 only_one
+    MessageBox MB_OK|MB_ICONINFORMATION "colourMatik Setup is already running." /SD IDOK
+    Abort
+  only_one:
 FunctionEnd
 
 ; Run one installer phase; $1 = exit code afterwards.

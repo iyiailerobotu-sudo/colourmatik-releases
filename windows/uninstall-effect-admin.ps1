@@ -12,4 +12,6 @@ foreach ($aeRoot in @("C:\Program Files\Adobe", "C:\Program Files (x86)\Adobe"))
         Remove-Item -Force (Join-Path $_.FullName "Support Files\Scripts\ScriptUI Panels\colourMatik.jsx")
     }
 }
+# the engine's port, if install-effect.ps1 had to keep it free
+netsh int ipv4 delete excludedportrange protocol=tcp startport=8765 numberofports=1 store=persistent | Out-Null
 Write-Host "colourMatik effect + AE panel removed."

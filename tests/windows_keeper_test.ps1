@@ -29,6 +29,17 @@ function StopFile { New-Item -ItemType Directory -Force -Path $data | Out-Null; 
 Write-Host "=== Windows engine keeper ==="
 if (Answers) { throw "an engine already answers on 127.0.0.1:8765 - run this on a machine without one" }
 
+# A PC whose Windows hands out ports from low numbers: Setup keeps 8765 free there
+# (install-effect.ps1; only its port part runs here), and the engine can still open it.
+$e = Get-Content (Join-Path $root "windows\install-effect.ps1") -Raw
+$part = [scriptblock]::Create($e.Substring($e.IndexOf("try {"), $e.IndexOf("# 1) Premiere Pro") - $e.IndexOf("try {")))
+function Kept { [bool](netsh int ipv4 show excludedportrange protocol=tcp | Where-Object { $_ -match "^\s*8765\s+8765\s" }) }
+& $part; $usual = Kept
+netsh int ipv4 set dynamicport tcp start=1024 num=60000 | Out-Null
+& $part; $low = Kept
+Check "port 8765 is kept free where Windows would hand it out, and only there" (-not $usual -and $low) "(usual PC: $usual, low range: $low)"
+netsh int ipv4 set dynamicport tcp start=49152 num=16384 | Out-Null
+
 StartKeeper
 $v = WaitAnswer 150
 Check "the keeper starts the engine" ([bool]$v) "(version $v)"
@@ -59,7 +70,7 @@ StartOld
 $v = WaitAnswer 150
 Check "the updater of 2.0.1 starts the new keeper; it clears keeper.stop and starts the engine" ([bool]$v -and @(Keepers).Count -eq 1 -and -not (Test-Path $stop)) "(version $v, stop file left: $(Test-Path $stop))"
 $l = (New-Object -ComObject WScript.Shell).CreateShortcut($start)
-Check "the old login shortcut now starts the new keeper" ($l.TargetPath -eq $pyw -and $l.Arguments -eq "-I `"$keeper`"" -and $l.WorkingDirectory -eq $root) "($($l.TargetPath) $($l.Arguments))"
+Check "the old login shortcut now starts the new keeper" ($l.TargetPath -eq $pyw -and $l.Arguments -eq "-I `"$keeper`"" -and $l.WorkingDirectory -eq $root) "($($l.TargetPath) | $($l.Arguments) | $($l.WorkingDirectory); files: $((Get-ChildItem (Split-Path $start) -Force).Name -join ', '))"
 $shown = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.Name -match "python|wscript|cmd") } | ForEach-Object { "$($_.Name) '$($_.MainWindowTitle)'" })
 Check "no window is on the screen" ($shown.Count -eq 0) "($($shown -join ', '))"
 
@@ -83,6 +94,21 @@ $v = Answers
 $left = @(Engines | ForEach-Object { $_.ProcessId } | Where-Object { @($stuck | ForEach-Object { $_.ProcessId }) -contains $_ }).Count
 Check "a stuck engine is ended and replaced" ([bool]$v -and $left -eq 0) ("(after {0:N0} s, {1} of the old left)" -f ((Get-Date) - $t0).TotalSeconds, $left)
 
+# a note about an engine that is gone, with a number that now belongs to another program
+$other = Start-Process notepad -PassThru
+StopFile; KillEngines; Start-Sleep 8
+[IO.File]::WriteAllText((Join-Path $data "keeper.lock"), "$($other.Id) 1000000000")
+StartKeeper
+$v = WaitAnswer 150
+Check "another program is never ended for an old note" ([bool]$v -and -not $other.HasExited) "(version $v, ended $($other.HasExited))"
+$other | Stop-Process -Force
+
+# whoever writes keeper.stop is obeyed also when they could not end the engine themselves
+StopFile
+$quiet = WaitSilent 30; Start-Sleep 5
+Check "keeper.stop alone ends the engine too" ($quiet -and @(Engines).Count -eq 0 -and @(Keepers).Count -eq 0) "($(@(Engines).Count) engines, $(@(Keepers).Count) keepers)"
+StartKeeper; [void](WaitAnswer 150)
+
 # the updater's way: keeper.stop, kill the engine, start a new keeper at once
 StopFile
 KillEngines
@@ -95,5 +121,6 @@ Check "update hand-over: one keeper, engine serving" ($n -eq 1 -and [bool]$v -an
 StopFile
 KillEngines
 Start-Sleep 5
+netsh int ipv4 delete excludedportrange protocol=tcp startport=8765 numberofports=1 store=persistent | Out-Null
 if ($script:fails) { Write-Host "FAILED: $($script:fails)"; exit 1 }
 Write-Host "ALL KEEPER CHECKS PASSED"

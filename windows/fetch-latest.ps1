@@ -76,7 +76,7 @@ try {
     if (Test-Path (Join-Path $rtNew 'python.exe')) {
         $newId = ((Get-Content (Join-Path $rtNew 'RUNTIME_ID') -Raw -ErrorAction SilentlyContinue) + '').Trim()
         $oldId = ((Get-Content (Join-Path $Dest 'runtime\RUNTIME_ID') -Raw -ErrorAction SilentlyContinue) + '').Trim()
-        if ($newId -and ($newId -ne $oldId)) {
+        if ($newId -and (($newId -ne $oldId) -or -not (Test-Path (Join-Path $Dest 'runtime\pythonw.exe')))) {
             $staged = Join-Path $Dest 'runtime.new'
             if (Test-Path $staged) { Remove-Item $staged -Recurse -Force }
             Copy-Item $rtNew $staged -Recurse -Force

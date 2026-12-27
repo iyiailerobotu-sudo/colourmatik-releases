@@ -105,18 +105,44 @@ def note_engine(lock, text):
         pass
 
 
+def is_engine(pid):
+    """Is this process our engine? Windows gives a number that was in use to the
+    next program that starts, and a note can be older than that."""
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k.OpenProcess(0x1000, False, pid)               # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        name, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint32(1024)
+        return bool(k.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size))) and os.path.normcase(name.value) == os.path.normcase(PY)
+    finally:
+        k.CloseHandle(h)
+
+
 def unhang():
-    """Someone clicked "Start engine" and for half a minute the running engine did
-    not answer once. One that started long ago is stuck: end it, and its keeper
-    starts a new one. (A slow first start is left alone.)"""
+    """Someone clicked "Start engine" and for half a minute no engine answered,
+    while another keeper is there. True: that one rests between two tries (or
+    keeps nothing), so this one should take its place. An engine that started long
+    ago is stuck: it is ended here, and its keeper starts a new one. (A slow first
+    start is left alone.)"""
     try:
         with open(LOCK, encoding="ascii") as f:
-            pid, since = f.read().split()
-        if time.time() - float(since) > 180:
+            note = f.read().split()
+        if len(note) != 2:
+            return True
+        pid, since = int(note[0]), float(note[1])
+        if time.time() - since > 180:
+            if not is_engine(pid):
+                return True
             log(f"the engine ({pid}) does not answer: ending it")
-            os.kill(int(pid), signal.SIGTERM)
+            os.kill(pid, signal.SIGTERM)
     except (OSError, ValueError):
         pass
+    return False
 
 
 def engine_answers():
@@ -141,9 +167,10 @@ def engine_env():
     return env
 
 
-def run_engine(lock):
+def run_engine(lock, stop):
     """One life of the engine. True: it did its work - it lasted, or it left by
-    itself with 0 ("Restart engine")."""
+    itself with 0 ("Restart engine"). Whoever writes keeper.stop ends the engine too,
+    but may not see it (Windows' process list can be out of order): so it ends here."""
     t0, code = time.monotonic(), 1
     try:
         try:
@@ -159,10 +186,16 @@ def run_engine(lock):
             p = subprocess.Popen([PY, "-u", "-m", "colourmatik.webapp"], cwd=ROOT, env=engine_env(),
                                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         note_engine(lock, f"{p.pid} {time.time():.0f}")
-        code = p.wait()
+        while code is not None and p.poll() is None:
+            if stop.asked():
+                p.terminate()
+                p.wait(10)
+                break
+            time.sleep(TICK / 2)
+        code = p.poll()
         note_engine(lock, "")
-    except OSError as e:
-        log(f"could not start the engine: {e}")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"could not start or end the engine: {e}")
     return code == 0 or time.monotonic() - t0 > 120
 
 
@@ -176,12 +209,22 @@ def keep():
         answered = answered or engine_answers()
         time.sleep(TICK)
         lock = take_lock()
-    if lock is None:
-        if not answered and not stop.asked():
-            unhang()
+    if lock is None and not answered and not stop.asked() and unhang():
+        log("taking over from a keeper that rests")
+        try:
+            with open(STOP, "w"):
+                pass
+        except OSError:
+            return
+        stop = Stop()                                   # (this one is for the other keeper)
+        for _ in range(15):
+            lock = take_lock()
+            if lock is not None or stop.asked():
+                break
+            time.sleep(TICK)
+    if lock is None or stop.asked():
         return
-    if stop.asked():
-        return
+    note_engine(lock, "")                               # what is in it is from before
     stop.clear()
     fix_links()
     pause = 3
@@ -191,7 +234,7 @@ def keep():
             # updater older than 1.8.5): watch it, and take over when it is gone.
             stop.wait(5)
             continue
-        fine = run_engine(lock)
+        fine = run_engine(lock, stop)
         # An engine that stops at once (port taken, broken environment) is retried
         # less and less often, up to every 5 minutes.
         pause = 3 if fine else min(pause * 2, 300)
@@ -229,8 +272,12 @@ def write_link(folder):
         call(link, 17, text(os.path.join(ROOT, "windows", "setup", "colourMatik.ico")), number(0))
         call(link, 0, ctypes.pointer(guid("0000010B-0000-0000-C000-000000000046")), ctypes.pointer(file))
         try:
+            # Beside it, then swapped in: saved over an existing shortcut, Windows
+            # kept that one's target and only took the new arguments.
             os.makedirs(folder, exist_ok=True)
-            call(file, 6, text(os.path.join(folder, LINK)), number(1))                           # IPersistFile::Save
+            new = os.path.join(folder, LINK + ".new")
+            call(file, 6, text(new), number(0))                                                  # IPersistFile::Save
+            os.replace(new, os.path.join(folder, LINK))
         finally:
             call(file, 2)
     finally:
@@ -273,8 +320,13 @@ def main(args):
         subprocess.Popen([sys.executable, "-I", SELF, "--asuser"], cwd=ROOT)
         return 0
     if how != "--asuser" and ctypes.windll.shell32.IsUserAnAdmin():
-        code = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                               os.path.join(ROOT, "windows", "start-for-user.ps1")], creationflags=NO_WINDOW).returncode
+        ps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe")
+        try:
+            code = subprocess.run([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   os.path.join(ROOT, "windows", "start-for-user.ps1")], creationflags=NO_WINDOW).returncode
+        except OSError as e:                            # then this keeper keeps the engine itself
+            log(f"could not hand over: {e}")
+            code = 1
         if code in (0, 2):
             return 0
     keep()

@@ -121,8 +121,13 @@ rem variables, or its next update takes them for its own (a leaked
 rem CMK_RELAUNCHED=1 is what made updates run this file in place). The keeper
 rem hands itself to the person at the desktop (start-for-user.ps1).
 setlocal
-(for /f "delims==" %%v in ('set CMK 2^>nul') do set "%%v=") & start "" ".venv\Scripts\pythonw.exe" -I "%CMK_HOME%keeper.py"
+if exist ".venv\Scripts\pythonw.exe" ((for /f "delims==" %%v in ('set CMK 2^>nul') do set "%%v=") & start "" ".venv\Scripts\pythonw.exe" -I "%CMK_HOME%keeper.py" <nul >nul 2>&1)
 endlocal
+if not exist ".venv\Scripts\pythonw.exe" (
+  <nul set /p "=FAIL|The engine's Python is missing - an antivirus program may have removed it. Run colourMatik Setup again" > "%CMKPROG%" 2>nul
+  if not "%~1"=="/silent" pause
+  exit /b 1
+)
 <nul set /p "=100|Done" > "%CMKPROG%" 2>nul
 echo ==^> Updated. Restart Premiere Pro.
 if not "%~1"=="/silent" pause

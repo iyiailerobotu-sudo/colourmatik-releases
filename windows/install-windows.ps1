@@ -74,7 +74,7 @@ function Phase-Code {
             $rtDst = Join-Path $InstallDir "runtime"
             $newId = ((Get-Content (Join-Path $rtSrc "RUNTIME_ID") -Raw -ErrorAction SilentlyContinue) + "").Trim()
             $oldId = ((Get-Content (Join-Path $rtDst "RUNTIME_ID") -Raw -ErrorAction SilentlyContinue) + "").Trim()
-            if ($newId -ne $oldId -or -not (Test-Path (Join-Path $rtDst "python.exe"))) {
+            if ($newId -ne $oldId -or -not (Test-Path (Join-Path $rtDst "python.exe")) -or -not (Test-Path (Join-Path $rtDst "pythonw.exe"))) {
                 Write-Host "==> Placing the engine's Python ($newId)"
                 # beside the old one first, then swapped: see switch-runtime.ps1
                 foreach ($d in @("$rtDst.new", "$rtDst.old")) { if (Test-Path $d) { Remove-Item $d -Recurse -Force } }
@@ -142,6 +142,7 @@ function Phase-Autostart {
     # must leave instead. The keeper started below takes over (it hands itself to the
     # person at the desktop: start-for-user.ps1).
     Stop-Engine
+    if (-not (Test-Path "$scripts\pythonw.exe")) { throw "$scripts\pythonw.exe is missing. An antivirus program may have removed it: allow it there, then run Setup again." }
     Start-Process "$scripts\pythonw.exe" -ArgumentList "-I `"$keeper`"" -WorkingDirectory $InstallDir
 }
 

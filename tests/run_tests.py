@@ -461,6 +461,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", {port}), H).serve_forever()
 import importlib.util, os, sys
 s = importlib.util.spec_from_file_location("keeper", r"{win / 'keeper.py'}"); k = importlib.util.module_from_spec(s); s.loader.exec_module(k)
 k.ROOT, k.PY, k.PORT, k.TICK, k.fix_links = r"{tmp / 'app'}", sys.executable, {port}, .05, lambda: None
+if os.name != "nt": k.is_engine = lambda pid: str(pid) != (open(r"{tmp / 'foreign'}").read() if os.path.exists(r"{tmp / 'foreign'}") else "")
 if os.name != "nt":
     import fcntl
     def take_lock():
@@ -526,9 +527,15 @@ k.keep()
         t = [float(l.split()[1]) for l in (tmp / "starts.txt").read_text().splitlines()][n:]
         gaps = [y - x for x, y in zip(t, t[1:])]
         check("an engine that stops at once is retried less and less often", len(gaps) >= 2 and all(y > 1.6 * x for x, y in zip(gaps, gaps[1:])), f"({[round(g, 2) for g in gaps]})")
-        stopf.write_text("")
-        check("a keeper that is resting leaves at once", gone(b))
         (tmp / "broken").unlink()
+        c = keeper()
+        check("\"Start engine\" while the keeper rests: the new one takes its place at once", until(answers, 30) and gone(b) and c.poll() is None and not stopf.exists())
+        stopf.write_text("")
+        check("keeper.stop alone ends the engine too, not only the keeper", gone(c) and until(lambda: not answers()))
+        lock.write_text(f"{os.getpid()} 1000000000"); (tmp / "foreign").write_text(str(os.getpid()))
+        a = keeper()
+        check("an old note with the number of another program harms nobody", until(answers) and not lock.read_text().startswith(f"{os.getpid()} "))
+        stopf.write_text(""); gone(a)
         check("what the engine says is in engine.log, any letter", "engine says \u015f" in logf.read_text(encoding="utf-8"))
         with open(logf, "ab") as f: f.write(b"x" * 5_100_000)
         a = keeper(); until(answers)

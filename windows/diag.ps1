@@ -208,7 +208,12 @@ if ($diskVer -and $liveVer -ne $diskVer) {
         } catch {}
     }
     if ($ok) { Say ("  ENGINE NOW v" + $ok + " - all good") }
-    else { Say "  engine did not come up in 90s - it can need a few minutes on first run; check again with: irm http://127.0.0.1:8765/version" }
+    else {
+        Say "  the engine did not come up in 90 seconds. The end of its log:"
+        Get-Content (Join-Path $env:LOCALAPPDATA "colourMatik\engine.log") -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { Say ("    " + $_) }
+        Say "  ports Windows keeps for itself (8765 must not be inside one, unless it is marked with *):"
+        netsh int ipv4 show excludedportrange protocol=tcp | Where-Object { $_ -match "\d" } | ForEach-Object { Say ("    " + $_.Trim()) }
+    }
 } elseif ($diskVer) {
     Say ("engine already matches the install (v" + $diskVer + ")")
 }
