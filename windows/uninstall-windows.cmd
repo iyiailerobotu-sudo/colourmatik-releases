@@ -36,5 +36,7 @@ rem is gone shows no grade at all - also after installing colourMatik again.
 echo ==^> Removing logs and temporary files (your looks stay)...
 if exist "%APPDATA%\colourMatik" powershell -NoProfile -Command "Get-ChildItem -Force (Join-Path $env:APPDATA 'colourMatik') | Where-Object { $_.Name -notlike 'slot_*.cube' -and @('slots.jsonl','.next_slot','library') -notcontains $_.Name } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
 rmdir "%APPDATA%\colourMatik" 2>nul
+del "%LOCALAPPDATA%\colourMatik\engine.log" "%LOCALAPPDATA%\colourMatik\engine.log.old" "%LOCALAPPDATA%\colourMatik\setup.log" 2>nul
+rmdir "%LOCALAPPDATA%\colourMatik" 2>nul
 echo Done. Restart Premiere Pro to finish. (The colourMatik app folder was left in place.)
 pause

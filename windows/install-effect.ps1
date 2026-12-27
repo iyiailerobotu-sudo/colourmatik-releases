@@ -27,18 +27,6 @@ function Install-Aex([string]$from, [string]$to) {
     Write-Host "Effect installed -> $to"
 }
 
-# The engine's port. Where Windows hands out ports from low numbers (some PCs with
-# Hyper-V, WSL or Docker), those programs reserve whole blocks at every start, and
-# the engine could never open 8765 there. Reserving that one number keeps it free
-# for a program that asks for it by name. PCs with the usual range need nothing.
-try {
-    $low = @(Get-NetTCPSetting -ErrorAction Stop | Where-Object { $_.DynamicPortRangeStartPort -gt 0 -and $_.DynamicPortRangeStartPort -le 8765 }).Count
-    if ($low) {
-        netsh int ipv4 add excludedportrange protocol=tcp startport=8765 numberofports=1 store=persistent | Out-Null
-        Write-Host "==> Port 8765 is kept free for the engine."
-    }
-} catch { Write-Host "(could not look at the port range: $_)" }
-
 # 1) Premiere Pro / Media Encoder: the shared MediaCore folder.
 New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
 Install-Aex $Src $Dest

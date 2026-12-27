@@ -107,6 +107,12 @@ if exist "colourmatik-cep" (
   if not exist "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik" mkdir "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik" >nul 2>&1
   xcopy /e /y /i /q "colourmatik-cep\*" "%APPDATA%\Adobe\CEP\extensions\com.catheadai.colourmatik\" >nul
 )
+rem Said while the engine still runs: the panel hears of the update through it.
+if not exist ".venv\Scripts\pythonw.exe" if not exist "runtime.new\pythonw.exe" (
+  <nul set /p "=FAIL|The engine's Python is missing - an antivirus program may have removed it. Run colourMatik Setup again" > "%CMKPROG%" 2>nul
+  if not "%~1"=="/silent" pause
+  exit /b 1
+)
 <nul set /p "=92|Restarting the engine" > "%CMKPROG%" 2>nul
 echo ==^> Restarting the engine...
 rem The keeper (keeper.py) restarts an engine that stops. keeper.stop

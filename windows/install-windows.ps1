@@ -35,6 +35,11 @@ function Stop-Engine {
         New-Item -ItemType Directory -Force -Path $d | Out-Null
         New-Item -ItemType File -Force -Path (Join-Path $d "keeper.stop") | Out-Null
     }
+    # (the keeper of 1.9 and older, resting because its engine did not start, looks
+    # at keeper.stop only after up to five minutes)
+    Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match "colourmatik" -and $_.CommandLine -match "engine-hidden" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match "colourmatik" -and $_.CommandLine -notmatch "keeper\.py" -and $_.Name -match "python" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -111,6 +116,7 @@ function Phase-Panel {
 }
 
 function Phase-Effect {
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$InstallDir\windows\keep-port.ps1"
     Write-Host "==> Installing the colourMatik effect..."
     try {
         powershell -NoProfile -ExecutionPolicy Bypass -File "$InstallDir\windows\install-effect.ps1"

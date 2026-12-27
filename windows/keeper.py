@@ -273,10 +273,23 @@ def write_link(folder):
         call(link, 0, ctypes.pointer(guid("0000010B-0000-0000-C000-000000000046")), ctypes.pointer(file))
         try:
             # Beside it, then swapped in: a full disk or a shutdown leaves the old one whole.
-            os.makedirs(folder, exist_ok=True)
             new = os.path.join(folder, LINK + ".new")
+            os.makedirs(folder, exist_ok=True)
             call(file, 6, text(new), number(0))                                                  # IPersistFile::Save
-            os.replace(new, os.path.join(folder, LINK))
+            for i in range(10):
+                try:
+                    os.replace(new, os.path.join(folder, LINK))
+                    break
+                except OSError:                         # an antivirus program is looking at it
+                    if i == 9:
+                        raise
+                    time.sleep(.5)
+        except OSError:                                 # Windows opens whatever lies in Startup
+            try:
+                os.remove(new)
+            except OSError:
+                pass
+            raise
         finally:
             call(file, 2)
     finally:

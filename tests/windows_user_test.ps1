@@ -182,6 +182,8 @@ $s = "$h\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"; New-Ite
 Set-Content (Join-Path $s "colourMatik Engine.lnk") "x"
 Start-Process wscript ('"' + "$h\colourMatik\windows\engine-hidden.vbs" + '"') -Wait
 '@
+    # (the starter returns at once; the keeper behind it moves the program)
+    for ($i = 0; $i -lt 240 -and -not ((Test-Path "$here\AppData\Roaming\$lnk") -and (Answers)); $i++) { Start-Sleep 1 }
     Check "the program and its autostart are the person's now" ((Test-Path "$inst\version.json") -and (Test-Path "$here\AppData\Roaming\$lnk"))
     Check "the administrator's login starts no old engine" (-not (Test-Path "$there\AppData\Roaming\$lnk"))
     Everything "after the move:"

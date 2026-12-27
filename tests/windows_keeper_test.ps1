@@ -30,9 +30,8 @@ Write-Host "=== Windows engine keeper ==="
 if (Answers) { throw "an engine already answers on 127.0.0.1:8765 - run this on a machine without one" }
 
 # A PC whose Windows hands out ports from low numbers: Setup keeps 8765 free there
-# (install-effect.ps1; only its port part runs here), and the engine can still open it.
-$e = Get-Content (Join-Path $root "windows\install-effect.ps1") -Raw
-$part = [scriptblock]::Create($e.Substring($e.IndexOf("try {"), $e.IndexOf("# 1) Premiere Pro") - $e.IndexOf("try {")))
+# (keep-port.ps1), and the engine can still open it.
+$part = Join-Path $root "windows\keep-port.ps1"
 function Kept { [bool](netsh int ipv4 show excludedportrange protocol=tcp | Where-Object { $_ -match "^\s*8765\s+8765\s" }) }
 & $part; $usual = Kept
 netsh int ipv4 set dynamicport tcp start=1024 num=60000 | Out-Null

@@ -154,10 +154,16 @@ PYPATHS="/Library/Frameworks/Python.framework/Versions/3.11/bin:/usr/local/bin:/
 prog 32 42 "Setting up the engine…"
 echo "Running engine setup (venv, deps, AI models)…"
 asuser /bin/bash -c 'cd "$1" && COLOURMATIK_PROGRESS="$2" PATH="$3:$PATH" ./setup.sh' sh "$DEST" "$PROGRESS" "$PYPATHS" || fail "engine setup failed"
-# LUTs, stills and clips somebody kept in the program's folder are theirs
+# Whatever else somebody keeps in the program's folder is theirs and comes along.
+# (Not here: the old engine's parts, and what setup.sh retires.)
 if [ -d "$PREV" ]; then
-  /usr/bin/find "$PREV" -mindepth 1 -maxdepth 1 -type f \( -iname '*.cube' -o -iname '*.png' -o -iname '*.jp*g' -o -iname '*.tif*' -o -iname '*.mov' \
-    -o -iname '*.mp4' -o -iname '*.mxf' -o -iname '*.mkv' -o -iname '*.prproj' -o -iname '*.aep' \) -exec /bin/mv -n {} "$DEST/" \;
+  /usr/bin/find "$PREV" -mindepth 1 -maxdepth 1 -print0 | while IFS= read -r -d '' f; do
+    n="${f##*/}"
+    case "$n" in
+      .venv*|runtime|runtime.*|vendor|__pycache__|.DS_Store|matches.log|colourmatik-ae|install.command|notarize.sh|NOTARIZE.md|PLAN-ai-color-match.md|requirements-ai.txt) continue ;;
+    esac
+    [ -e "$DEST/$n" ] || /bin/mv "$f" "$DEST/$n"
+  done
 fi
 /bin/rm -rf "$PREV"
 prog 86 90 "Installing the Premiere panel…"

@@ -5,6 +5,7 @@
 # inside, so this sets it in every version's settings - the same as ticking the
 # box. After Effects must be closed: it writes its settings when it quits.
 # Runs as the person who uses After Effects (install-mac.sh, install-effect.sh).
+export LC_ALL=C         # these files are not always UTF-8, and sed stops at a byte that is not
 KEY=Pref_SCRIPTING_FILE_NETWORK_SECURITY
 for f in "$HOME/Library/Preferences/Adobe/After Effects"*/*/"Adobe After Effects "*" Prefs.txt" \
          "$HOME/Library/Preferences/Adobe/After Effects"*/*/"Adobe After Effects "*" Prefs-indep-general.txt"; do

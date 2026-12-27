@@ -723,6 +723,24 @@ def test_bundled_runtime():
         subprocess.run(["bash", "-ec", cut], cwd=d, check=True)
         left = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
         check("...and leaves everything else alone", left == ["colourmatik/match.py", "slot_1.cube", "vendor/mine/x"], f"({left})")
+    if sys.platform != "win32":
+        with tempfile.TemporaryDirectory() as td:
+            new, old = Path(td) / "colourMatik", Path(td) / ".previous it's"; new.mkdir()
+            theirs = ["My LUTs/client.cube", "look.3dl", "still.exr", "a b\nc.txt", "notes.txt"]; ours = ["runtime/bin/python3", ".venv/x", "vendor/CanonCGT/w.bin", "install.command"]
+            for f in theirs + ours + ["README.md", "colourmatik/match.py"]: (old / f).parent.mkdir(parents=True, exist_ok=True); (old / f).write_text("old")
+            (new / "README.md").write_text("new"); (new / "colourmatik").mkdir()
+            cut = inst[inst.index('if [ -d "$PREV" ]; then\n  /usr/bin/find'):inst.index('/bin/rm -rf "$PREV"\nprog 86')]
+            subprocess.run(["bash", "-ec", cut], env={"PREV": str(old), "DEST": str(new)}, check=True)
+            got = sorted(str(p.relative_to(new)) for p in new.rglob("*") if p.is_file())
+            check("installing over an old copy on the Mac: everything a person kept in that folder comes along, the old engine does not",
+                  got == sorted(theirs + ["README.md"]) and (new / "README.md").read_text() == "new", f"({got})")
+    port = rd("windows/keep-port.ps1")
+    check("the engine's port is reserved while the engine is stopped, and only called reserved when it is",
+          wu.index("'colourmatik.webapp'") < wu.index("switch-runtime.ps1") and "keep-port.ps1" in rd("windows/switch-runtime.ps1") and "keep-port.ps1" in iw
+          and "excludedportrange" not in rd("windows/install-effect.ps1") and port.index("if (Test-Kept)") > port.index("add excludedportrange"))
+    check("a keeper of 1.9 that rests for five minutes is ended by Setup", "engine-hidden" in iw[iw.index("function Stop-Engine"):iw.index("# wait for the keeper to leave")])
+    check("the updater says that Python is missing while the panel can still hear it",
+          wu.index("FAIL|The engine's Python is missing") < wu.index("=92|Restarting the engine") < wu.index("'colourmatik.webapp'"))
     ini = rd("colourmatik/__init__.py")
     check("Windows: OpenBLAS is held to one thread before NumPy loads (it crashed the engine), warm-up included",
           'environ["OPENBLAS_NUM_THREADS"] = "1"' in ini and "import numpy" not in ini
@@ -1171,7 +1189,7 @@ def test_github_policy():
     import re
     root = Path(__file__).resolve().parents[1]
     shipped = ["windows/install-windows.ps1", "windows/fetch-latest.ps1",
-               "windows/update-windows.cmd", "windows/install-effect.ps1", "windows/install-panel.ps1",
+               "windows/update-windows.cmd", "windows/keep-port.ps1", "windows/install-effect.ps1", "windows/install-panel.ps1",
                "windows/setup.ps1", "windows/diag.ps1", "windows/setup/colourMatik.nsi",
                "windows/setup/build-setup.ps1", "mac/app/install-mac.sh", "mac/app/build-app.sh",
                "update.command", "install-panel.sh", "install-effect.sh",

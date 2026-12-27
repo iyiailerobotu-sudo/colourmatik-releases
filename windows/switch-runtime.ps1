@@ -1,9 +1,11 @@
 # colourMatik - run by the updater after it has stopped the engine: put a new
 # bundled runtime in place (fetch-latest.ps1 stages it as runtime.new, because
 # Windows cannot replace files a running engine holds) and move .venv onto it.
+# Before that, what else needs the engine stopped: its port is kept free.
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
+powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "windows\keep-port.ps1")
 $new = Join-Path $Root "runtime.new"
 if (Test-Path (Join-Path $new "python.exe")) {
     # The old one is moved aside whole, never deleted in place: a rename either
